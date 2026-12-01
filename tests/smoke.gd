@@ -464,7 +464,17 @@ func _logic_tests() -> void:
 	var hlp := Hyperliquid.new()
 	hlp.meta = hm
 	check(Array(hlp.parse_coins("btc, xyz100 dram, kpepe")) == ["BTC", "xyz:XYZ100", "xyz:DRAM", "kPEPE"], "hyperliquid: typed names find builder markets")
+	check(Array(hlp.parse_coins("xyz100, nvda")) == ["xyz:XYZ100", "NVDA"], "hyperliquid: an unknown name is kept as typed, not dropped")
 	hlp.free()
+	# Saved short names resolve once markets load; unknown ones hide but stay saved.
+	var hnames := Hyperliquid.build_perp_names(hm, ["", "xyz"])
+	check(str(hnames.get("XYZ100")) == "xyz:XYZ100" and str(hnames.get("BTC")) == "BTC" and str(hnames.get("XYZ:DRAM")) == "xyz:DRAM", "hyperliquid: short names find their exchange")
+	check(Hyperliquid.resolve_perp("XYZ100") == "xyz:XYZ100" and Hyperliquid.resolve_perp("BTC") == "BTC", "hyperliquid: default stocks guess xyz before markets load")
+	Hyperliquid.perp_names = hnames
+	Hyperliquid.perps_known = true
+	check(Hyperliquid.resolve_perp("xyz100") == "xyz:XYZ100" and Hyperliquid.resolve_perp("NOPE") == "", "hyperliquid: loaded names resolve, missing ones hide")
+	Hyperliquid.perp_names = {}
+	Hyperliquid.perps_known = false
 	var hacct2 := Hyperliquid.merge_accounts(hacct, Hyperliquid.parse_account({"marginSummary": {"accountValue": "50.0", "totalNtlPos": "0", "totalMarginUsed": "5"}, "withdrawable": "10",
 		"assetPositions": [{"position": {"coin": "XYZ100", "szi": "1", "entryPx": "25000", "positionValue": "25000", "unrealizedPnl": "0", "leverage": {"type": "isolated", "value": 5}, "marginUsed": "5000"}}]}, "xyz"))
 	check(is_equal_approx(float(hacct2["value"]), 1050.0) and (hacct2["positions"] as Array).any(func(p: Dictionary) -> bool: return p["coin"] == "xyz:XYZ100"), "hyperliquid: accounts across exchanges add up")

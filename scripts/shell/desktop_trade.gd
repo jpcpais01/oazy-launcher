@@ -129,6 +129,11 @@ func _ready() -> void:
 	hl.market_changed.connect(func() -> void: _dirty["market"] = true)
 	hl.account_changed.connect(func() -> void: _dirty["account"] = true)
 	hl.status_changed.connect(func() -> void: _dirty["prices"] = true)
+	hl.perps_loaded.connect(func() -> void:
+		if not Hyperliquid.spot_mode():
+			_dirty["coins"] = true
+			_dirty["market"] = true
+	)
 	hl.spot_loaded.connect(func() -> void:
 		if Hyperliquid.spot_mode():
 			_dirty["coins"] = true
@@ -393,9 +398,12 @@ func _sync_market_toggle() -> void:
 
 func _open_coins_edit() -> void:
 	var spot := Hyperliquid.spot_mode()
-	_coins_edit.text = ", ".join(Array(Hyperliquid.coins()).map(func(c: String) -> String: return Hyperliquid.display(c)))
+	# The saved list as written, not just the ones trading right now, so saving
+	# the editor never drops a ticker whose market hasn't loaded.
+	var saved: Array = Settings.get_value("hl_spot_coins" if spot else "hl_coins")
+	_coins_edit.text = ", ".join(saved.map(func(c: Variant) -> String: return Hyperliquid.display(str(c))))
 	_coins_edit.placeholder_text = "HYPE, PURR, UBTC" if spot else "BTC, ETH, SOL, HYPE"
-	_coins_hint.text = "Up to eight spot tokens, separated by commas." if spot else "Up to eight Hyperliquid perps, separated by commas."
+	_coins_hint.text = ("Up to %d spot tokens, separated by commas." if spot else "Up to %d Hyperliquid perps or stocks, separated by commas.") % Hyperliquid.MAX_COINS
 	_strip.visible = false
 	_coins_box.visible = true
 	_coins_edit.grab_focus()
@@ -408,6 +416,15 @@ func _save_coins_edit() -> void:
 	if list.is_empty():
 		return
 	var spot := Hyperliquid.spot_mode()
+	# A short name the markets don't know yet keeps the full one it was saved
+	# as ("XYZ100" stays "xyz:XYZ100").
+	if not spot:
+		var had := {}
+		for c in Settings.get_value("hl_coins"):
+			had[Hyperliquid.display(str(c)).to_upper()] = str(c)
+		for i in list.size():
+			if not list[i].contains(":") and str(had.get(list[i].to_upper(), "")).contains(":"):
+				list[i] = had[list[i].to_upper()]
 	Settings.set_value("hl_spot_coins" if spot else "hl_coins", Array(list))
 	if not list.has(Hyperliquid.coin()):
 		Settings.set_value("hl_spot_coin" if spot else "hl_coin", list[0])
@@ -1063,10 +1080,13 @@ func _position_row(p: Dictionary) -> Control:
 	b.pressed.connect(func() -> void:
 		if c != Hyperliquid.coin():
 			Sfx.play(&"move", 1.1)
-			if not Hyperliquid.coins().has(c):
-				var list := Array(Hyperliquid.coins())
-				list.append(c)
-				Settings.set_value("hl_coins", list.slice(maxi(0, list.size() - 8)))
+			# A held coin joins the end of the strip. Nothing already there is
+			# pushed out (that used to drop your oldest tickers); a full strip
+			# just shows it on the chart.
+			var saved: Array = (Settings.get_value("hl_coins") as Array).duplicate()
+			if not Hyperliquid.coins().has(c) and saved.size() < Hyperliquid.MAX_COINS:
+				saved.append(c)
+				Settings.set_value("hl_coins", saved)
 			Settings.set_value("hl_coin", c)
 	)
 	var m := MarginContainer.new()
