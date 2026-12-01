@@ -895,6 +895,10 @@ func _input(event: InputEvent) -> void:
 			return
 		if not _wheel_here():
 			return
+		# Over the trading desk's positions list, the wheel scrolls it.
+		if trade.visible and not sideways and trade.pos_wheel(1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN else -1.0):
+			get_viewport().set_input_as_handled()
+			return
 		# Over the trading desk's coin strip, the wheel slides the coins instead.
 		if trade.visible and trade.strip_wheel(-1.0 if mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_LEFT] else 1.0):
 			get_viewport().set_input_as_handled()

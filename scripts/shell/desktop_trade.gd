@@ -85,6 +85,13 @@ var _ticket_panel: GlassPanel
 var _ticket: TradeTicket
 var _approval_in := 0.0
 var _pos_tab := "positions"
+## The positions list scrolls: the first row shown, and how many there are.
+var _pos_off := 0
+var _pos_total := 0
+var _pos_show := 0
+var _pos_wheel_at := 0
+## Rows the positions list shows at a time (fewer if the panel is short).
+const POS_SHOWN := 3
 var _tab_pos: Button
 var _tab_orders: Button
 var _tab_bal: Button
@@ -862,6 +869,7 @@ func _show_tab(id: String) -> void:
 		return
 	Sfx.play(&"move", 1.1)
 	_pos_tab = id
+	_pos_off = 0
 	_pos_sig = "-"
 	_fill_positions()
 	_layout()
@@ -1060,14 +1068,38 @@ func _fit_rows() -> void:
 	if _pos_rows.get_global_rect().position.y <= _pos_panel.get_global_rect().position.y:
 		room = _pos_panel.size.y - 190.0
 	var total := (_pos_rows.get_child_count() - 1) / 2
-	var fit := clampi(floori(room / (ROW_H + 1.0)), 1, total)
-	if fit < total:
-		fit = clampi(floori((room - 22.0) / (ROW_H + 1.0)), 1, total)
+	var fit := clampi(floori(room / (ROW_H + 1.0)), 1, maxi(total, 1))
+	if mini(POS_SHOWN, fit) < total:
+		fit = clampi(floori((room - 22.0) / (ROW_H + 1.0)), 1, maxi(total, 1))
+	var show := mini(mini(POS_SHOWN, fit), total)
+	_pos_total = total
+	_pos_show = show
+	_pos_off = clampi(_pos_off, 0, maxi(0, total - show))
 	for i in total:
-		_pos_rows.get_child(i * 2).visible = i < fit
-		_pos_rows.get_child(i * 2 + 1).visible = i < fit
-	_pos_more.visible = fit < total
-	_pos_more.text = ({"orders": "+%d more order%s", "balances": "+%d more asset%s"}.get(_pos_tab, "+%d smaller position%s") as String) % [total - fit, "" if total - fit == 1 else "s"]
+		var on := i >= _pos_off and i < _pos_off + show
+		_pos_rows.get_child(i * 2).visible = on
+		_pos_rows.get_child(i * 2 + 1).visible = on
+	# A quiet "4–6 of 9" says there's more and where you are; the wheel scrolls.
+	_pos_more.visible = show < total
+	_pos_more.text = "%d–%d of %d" % [_pos_off + 1, _pos_off + show, total]
+
+
+## The wheel over a positions list that has more than fits scrolls it a row at
+## a time. True when it took the wheel (so the desktop doesn't change page).
+func pos_wheel(dir: float) -> bool:
+	if _pos_rows == null or not is_instance_valid(_pos_rows) or _pos_show >= _pos_total:
+		return false
+	if not _pos_panel.is_visible_in_tree() or not _pos_panel.get_global_rect().has_point(get_global_mouse_position()):
+		return false
+	# A touchpad fires many small wheel events: one row per 70 ms at most.
+	if Time.get_ticks_msec() - _pos_wheel_at < 70:
+		return true
+	_pos_wheel_at = Time.get_ticks_msec()
+	var off := clampi(_pos_off + (1 if dir > 0.0 else -1), 0, _pos_total - _pos_show)
+	if off != _pos_off:
+		_pos_off = off
+		_fit_rows()
+	return true
 
 
 func _position_row(p: Dictionary) -> Control:
