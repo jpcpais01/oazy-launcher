@@ -5,3 +5,4 @@
 - The strip now holds up to **32** tickers (it was 8); scroll it with the wheel.
 - New defaults, added after your own picks: **S&P 500, XYZ100, SMH, DRAM**, the Magnificent 7 (**NVDA, GOOGL, AAPL, MSFT, AMZN, META, TSLA**) and the big AI names **AVGO, TSM, AMD, ORCL, PLTR, ASML, MU**. Any that Hyperliquid doesn't list stay hidden until it does.
 - Settings are now saved in a crash-safe way.
+- The % next to the big price now follows the chart: on 5m, 15m, 1H, 4H, 1D and YTD it's the change since the first candle on screen. Today still counts from the last close.

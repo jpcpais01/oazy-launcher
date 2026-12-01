@@ -666,8 +666,13 @@ func _update_header() -> void:
 		_coin_sub.text = ("%s-USD perpetual" % c if dex == "" else "Perpetual on %s" % dex) + ("  ·  up to %d×" % lev if lev > 0 else "")
 	var p := hl.price(c)
 	_big_price.text = Hyperliquid.fmt_px(p) if p > 0.0 else "—"
-	var ch := hl.change_pct(c)
-	_big_change.visible = hl.prev(c) > 0.0
+	# Today counts from the last close (the line Today draws); every other view
+	# from the first candle on the chart, so the pill matches what you see.
+	var base := hl.prev(c)
+	if Hyperliquid.view() != Hyperliquid.TODAY:
+		base = _chart.window_open()
+	var ch := (p - base) / base * 100.0 if base > 0.0 and p > 0.0 else 0.0
+	_big_change.visible = base > 0.0 and p > 0.0
 	_big_change.text = _pct(ch)
 	_big_change.add_theme_color_override("font_color", _tone(ch))
 	_big_change.add_theme_stylebox_override("normal", Kit.box(Color(_tone(ch), 0.12), 8, Color(0, 0, 0, 0), 0, 8, 3))
