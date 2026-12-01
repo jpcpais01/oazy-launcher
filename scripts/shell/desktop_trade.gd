@@ -85,6 +85,13 @@ var _ticket_panel: GlassPanel
 var _ticket: TradeTicket
 var _approval_in := 0.0
 var _pos_tab := "positions"
+## The positions list scrolls: the first row shown, and how many there are.
+var _pos_off := 0
+var _pos_total := 0
+var _pos_show := 0
+var _pos_wheel_at := 0
+## Rows the positions list shows at a time (fewer if the panel is short).
+const POS_SHOWN := 3
 var _tab_pos: Button
 var _tab_orders: Button
 var _tab_bal: Button
@@ -129,6 +136,11 @@ func _ready() -> void:
 	hl.market_changed.connect(func() -> void: _dirty["market"] = true)
 	hl.account_changed.connect(func() -> void: _dirty["account"] = true)
 	hl.status_changed.connect(func() -> void: _dirty["prices"] = true)
+	hl.perps_loaded.connect(func() -> void:
+		if not Hyperliquid.spot_mode():
+			_dirty["coins"] = true
+			_dirty["market"] = true
+	)
 	hl.spot_loaded.connect(func() -> void:
 		if Hyperliquid.spot_mode():
 			_dirty["coins"] = true
@@ -393,9 +405,12 @@ func _sync_market_toggle() -> void:
 
 func _open_coins_edit() -> void:
 	var spot := Hyperliquid.spot_mode()
-	_coins_edit.text = ", ".join(Array(Hyperliquid.coins()).map(func(c: String) -> String: return Hyperliquid.display(c)))
+	# The saved list as written, not just the ones trading right now, so saving
+	# the editor never drops a ticker whose market hasn't loaded.
+	var saved: Array = Settings.get_value("hl_spot_coins" if spot else "hl_coins")
+	_coins_edit.text = ", ".join(saved.map(func(c: Variant) -> String: return Hyperliquid.display(str(c))))
 	_coins_edit.placeholder_text = "HYPE, PURR, UBTC" if spot else "BTC, ETH, SOL, HYPE"
-	_coins_hint.text = "Up to eight spot tokens, separated by commas." if spot else "Up to eight Hyperliquid perps, separated by commas."
+	_coins_hint.text = ("Up to %d spot tokens, separated by commas." if spot else "Up to %d Hyperliquid perps or stocks, separated by commas.") % Hyperliquid.MAX_COINS
 	_strip.visible = false
 	_coins_box.visible = true
 	_coins_edit.grab_focus()
@@ -408,6 +423,15 @@ func _save_coins_edit() -> void:
 	if list.is_empty():
 		return
 	var spot := Hyperliquid.spot_mode()
+	# A short name the markets don't know yet keeps the full one it was saved
+	# as ("XYZ100" stays "xyz:XYZ100").
+	if not spot:
+		var had := {}
+		for c in Settings.get_value("hl_coins"):
+			had[Hyperliquid.display(str(c)).to_upper()] = str(c)
+		for i in list.size():
+			if not list[i].contains(":") and str(had.get(list[i].to_upper(), "")).contains(":"):
+				list[i] = had[list[i].to_upper()]
 	Settings.set_value("hl_spot_coins" if spot else "hl_coins", Array(list))
 	if not list.has(Hyperliquid.coin()):
 		Settings.set_value("hl_spot_coin" if spot else "hl_coin", list[0])
@@ -649,8 +673,13 @@ func _update_header() -> void:
 		_coin_sub.text = ("%s-USD perpetual" % c if dex == "" else "Perpetual on %s" % dex) + ("  ·  up to %d×" % lev if lev > 0 else "")
 	var p := hl.price(c)
 	_big_price.text = Hyperliquid.fmt_px(p) if p > 0.0 else "—"
-	var ch := hl.change_pct(c)
-	_big_change.visible = hl.prev(c) > 0.0
+	# Today counts from the last close (the line Today draws); every other view
+	# from the first candle on the chart, so the pill matches what you see.
+	var base := hl.prev(c)
+	if Hyperliquid.view() != Hyperliquid.TODAY:
+		base = _chart.window_open()
+	var ch := (p - base) / base * 100.0 if base > 0.0 and p > 0.0 else 0.0
+	_big_change.visible = base > 0.0 and p > 0.0
 	_big_change.text = _pct(ch)
 	_big_change.add_theme_color_override("font_color", _tone(ch))
 	_big_change.add_theme_stylebox_override("normal", Kit.box(Color(_tone(ch), 0.12), 8, Color(0, 0, 0, 0), 0, 8, 3))
@@ -840,6 +869,7 @@ func _show_tab(id: String) -> void:
 		return
 	Sfx.play(&"move", 1.1)
 	_pos_tab = id
+	_pos_off = 0
 	_pos_sig = "-"
 	_fill_positions()
 	_layout()
@@ -1038,14 +1068,38 @@ func _fit_rows() -> void:
 	if _pos_rows.get_global_rect().position.y <= _pos_panel.get_global_rect().position.y:
 		room = _pos_panel.size.y - 190.0
 	var total := (_pos_rows.get_child_count() - 1) / 2
-	var fit := clampi(floori(room / (ROW_H + 1.0)), 1, total)
-	if fit < total:
-		fit = clampi(floori((room - 22.0) / (ROW_H + 1.0)), 1, total)
+	var fit := clampi(floori(room / (ROW_H + 1.0)), 1, maxi(total, 1))
+	if mini(POS_SHOWN, fit) < total:
+		fit = clampi(floori((room - 22.0) / (ROW_H + 1.0)), 1, maxi(total, 1))
+	var show := mini(mini(POS_SHOWN, fit), total)
+	_pos_total = total
+	_pos_show = show
+	_pos_off = clampi(_pos_off, 0, maxi(0, total - show))
 	for i in total:
-		_pos_rows.get_child(i * 2).visible = i < fit
-		_pos_rows.get_child(i * 2 + 1).visible = i < fit
-	_pos_more.visible = fit < total
-	_pos_more.text = ({"orders": "+%d more order%s", "balances": "+%d more asset%s"}.get(_pos_tab, "+%d smaller position%s") as String) % [total - fit, "" if total - fit == 1 else "s"]
+		var on := i >= _pos_off and i < _pos_off + show
+		_pos_rows.get_child(i * 2).visible = on
+		_pos_rows.get_child(i * 2 + 1).visible = on
+	# A quiet "4–6 of 9" says there's more and where you are; the wheel scrolls.
+	_pos_more.visible = show < total
+	_pos_more.text = "%d–%d of %d" % [_pos_off + 1, _pos_off + show, total]
+
+
+## The wheel over a positions list that has more than fits scrolls it a row at
+## a time. True when it took the wheel (so the desktop doesn't change page).
+func pos_wheel(dir: float) -> bool:
+	if _pos_rows == null or not is_instance_valid(_pos_rows) or _pos_show >= _pos_total:
+		return false
+	if not _pos_panel.is_visible_in_tree() or not _pos_panel.get_global_rect().has_point(get_global_mouse_position()):
+		return false
+	# A touchpad fires many small wheel events: one row per 70 ms at most.
+	if Time.get_ticks_msec() - _pos_wheel_at < 70:
+		return true
+	_pos_wheel_at = Time.get_ticks_msec()
+	var off := clampi(_pos_off + (1 if dir > 0.0 else -1), 0, _pos_total - _pos_show)
+	if off != _pos_off:
+		_pos_off = off
+		_fit_rows()
+	return true
 
 
 func _position_row(p: Dictionary) -> Control:
@@ -1063,10 +1117,13 @@ func _position_row(p: Dictionary) -> Control:
 	b.pressed.connect(func() -> void:
 		if c != Hyperliquid.coin():
 			Sfx.play(&"move", 1.1)
-			if not Hyperliquid.coins().has(c):
-				var list := Array(Hyperliquid.coins())
-				list.append(c)
-				Settings.set_value("hl_coins", list.slice(maxi(0, list.size() - 8)))
+			# A held coin joins the end of the strip. Nothing already there is
+			# pushed out (that used to drop your oldest tickers); a full strip
+			# just shows it on the chart.
+			var saved: Array = (Settings.get_value("hl_coins") as Array).duplicate()
+			if not Hyperliquid.coins().has(c) and saved.size() < Hyperliquid.MAX_COINS:
+				saved.append(c)
+				Settings.set_value("hl_coins", saved)
 			Settings.set_value("hl_coin", c)
 	)
 	var m := MarginContainer.new()

@@ -58,6 +58,16 @@ func _font(weight: int = 500) -> Font:
 	return DesktopBelow._num_font(weight)
 
 
+## The open of the first candle on screen (0 when there's none), so a change can
+## count over exactly the window you're looking at.
+func window_open() -> float:
+	if rows.size() < 2:
+		return 0.0
+	var count: int = _fit(maxf(size.x - AXIS_W, 1.0))[0]
+	var first := clampi(rows.size() - count, 0, rows.size() - 1)
+	return float((rows[first] as Array)[1])
+
+
 ## How many candles fit, and how wide each slot is.
 func _fit(plot_w: float) -> Array:
 	var n := rows.size()

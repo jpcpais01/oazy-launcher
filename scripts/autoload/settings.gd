@@ -4,6 +4,14 @@ extends Node
 signal changed(key: String, value: Variant)
 
 const PATH := "user://settings.cfg"
+## The trading desk's tickers out of the box: crypto, the big indices and
+## chip ETFs, the Magnificent 7 and the other AI heavyweights. Stocks are
+## named short; Hyperliquid.resolve_perp finds the builder market for each.
+const HL_DEFAULT_COINS := ["BTC", "ETH", "SOL", "HYPE", "SP500", "XYZ100", "SMH", "DRAM",
+	"NVDA", "GOOGL", "AAPL", "MSFT", "AMZN", "META", "TSLA",
+	"AVGO", "TSM", "AMD", "ORCL", "PLTR", "ASML", "MU"]
+## Bump to merge new defaults into everyone's saved list once more.
+const HL_SEED := 1
 const DEFAULTS := {
 	"minimize_for_games": false,
 	"launch_at_startup": false,
@@ -56,7 +64,8 @@ const DEFAULTS := {
 	## The desktop's trading desk (Hyperliquid): the coins along the top, the
 	## one on the chart, its candle size, and the wallet whose positions show.
 	## Only ever a public address; never a key.
-	"hl_coins": ["BTC", "ETH", "SOL", "HYPE"],
+	"hl_coins": HL_DEFAULT_COINS,
+	"hl_coins_seeded": 0,
 	"hl_coin": "BTC",
 	"hl_interval": "1h",
 	"hl_address": "",
@@ -94,10 +103,14 @@ var _save_timer: Timer
 func _ready() -> void:
 	_values = DEFAULTS.duplicate(true)
 	var cfg := ConfigFile.new()
-	if not App.smoke_test and cfg.load(PATH) == OK and cfg.has_section("settings"):
+	var loaded := not App.smoke_test and cfg.load(PATH) == OK
+	if not loaded and not App.smoke_test and FileAccess.file_exists(PATH + ".tmp"):
+		loaded = cfg.load(PATH + ".tmp") == OK
+	if loaded and cfg.has_section("settings"):
 		for key in cfg.get_section_keys("settings"):
 			_values[key] = cfg.get_value("settings", key)
 	_offer_new_icons()
+	_seed_hl_coins()
 	_save_timer = Timer.new()
 	_save_timer.one_shot = true
 	_save_timer.wait_time = 0.6
@@ -122,6 +135,23 @@ func _offer_new_icons() -> void:
 		_dirty = true
 
 
+## Adds the default tickers to a saved list once, after your own picks, skipping
+## any you already follow (by short name, so "xyz:XYZ100" counts as XYZ100).
+func _seed_hl_coins() -> void:
+	if int(_values.get("hl_coins_seeded", 0)) >= HL_SEED:
+		return
+	var list: Array = (_values.get("hl_coins", []) as Array).duplicate()
+	var have := {}
+	for c in list:
+		have[str(c).get_slice(":", 1).to_upper() if str(c).contains(":") else str(c).to_upper()] = true
+	for c in HL_DEFAULT_COINS:
+		if not have.has(c) and list.size() < 32:
+			list.append(c)
+	_values["hl_coins"] = list
+	_values["hl_coins_seeded"] = HL_SEED
+	_dirty = true
+
+
 func get_value(key: String) -> Variant:
 	return _values.get(key, DEFAULTS.get(key))
 
@@ -142,7 +172,12 @@ func save() -> void:
 	var cfg := ConfigFile.new()
 	for key in _values.keys():
 		cfg.set_value("settings", key, _values[key])
-	if cfg.save(PATH) == OK:
+	# Written beside the real file and swapped in, so a crash or power cut
+	# mid-save can't leave a half file that loads as all defaults.
+	var tmp := PATH + ".tmp"
+	if cfg.save(tmp) == OK and DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(PATH)) == OK:
+		_dirty = false
+	elif cfg.save(PATH) == OK:
 		_dirty = false
 
 

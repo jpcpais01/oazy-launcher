@@ -17,6 +17,8 @@ signal account_changed
 signal status_changed
 ## The spot market list arrived (or changed): spot names can be read now.
 signal spot_loaded
+## Every exchange's perps have been read: short names ("XYZ100") now resolve.
+signal perps_loaded
 
 const INFO := "https://api.hyperliquid.xyz/info"
 const WS_URL := "wss://api.hyperliquid.xyz/ws"
@@ -41,6 +43,12 @@ const SPARK_EVERY := 600.0
 ## The builder exchanges are looked up again this often.
 const DEXES_EVERY := 900
 const PING_EVERY := 30.0
+## The most tickers the strip follows (it slides with the wheel past a screen).
+const MAX_COINS := 32
+## Builder markets the default list names by short name, guessed onto xyz
+## until the real lists load (resolve_perp then finds where they trade).
+const SEED_XYZ := ["SP500", "XYZ100", "SMH", "DRAM", "NVDA", "GOOGL", "AAPL", "MSFT", "AMZN", "META",
+	"TSLA", "AVGO", "TSM", "AMD", "ORCL", "PLTR", "ASML", "MU"]
 
 ## coin -> mid price, straight from the feed (strings; read with price()).
 var mids := {}
@@ -83,6 +91,12 @@ var last_error := ""
 static var spot_pairs := {}
 ## A spot token's name ("HYPE") -> its pair against USDC (else its first pair).
 static var spot_names := {}
+## Any perp's name, full ("XYZ:XYZ100") or short ("XYZ100"), upper case -> its
+## API coin. Hyperliquid's own win a short name, then xyz, then other builders.
+static var perp_names := {}
+## Every exchange's perps were read at least once, so a name missing from
+## perp_names really isn't trading (it stays saved, just not shown).
+static var perps_known := false
 
 var _ws: WebSocketPeer
 var _was_open := false
@@ -163,11 +177,52 @@ static func coins() -> PackedStringArray:
 	var spot := spot_mode()
 	var out := PackedStringArray()
 	for c in Settings.get_value("hl_spot_coins" if spot else "hl_coins"):
-		var t := str(c).strip_edges()
-		if spot:
-			t = spot_coin(t)
+		var t := spot_coin(str(c)) if spot else resolve_perp(str(c))
 		if t != "" and not out.has(t):
 			out.append(t)
+			if out.size() >= MAX_COINS:
+				break
+	return out
+
+
+## A saved or typed perp name -> its API coin. Before the markets load, a
+## name is taken as written (the default stocks as xyz's); after, "" for one
+## that isn't trading anywhere. Saved names are never rewritten by this, so a
+## slow or failed load can't lose a ticker.
+static func resolve_perp(t: String) -> String:
+	t = t.strip_edges().trim_suffix("-USD").trim_suffix("/USD")
+	if t == "":
+		return ""
+	var hit := str(perp_names.get(t.to_upper(), ""))
+	if hit != "" or perps_known:
+		return hit
+	if t.contains(":"):
+		return t
+	return "xyz:" + t.to_upper() if SEED_XYZ.has(t.to_upper()) else t
+
+
+## perp_names from the markets read so far.
+static func build_perp_names(m: Dictionary, dex_list: Array) -> Dictionary:
+	var order := ["", "xyz"]
+	for d in dex_list:
+		if not order.has(d):
+			order.append(d)
+	var out := {}
+	var rank := {}
+	for c in m:
+		var cs := str(c)
+		if is_spot(cs) or bool((m[c] as Dictionary).get("delisted", false)):
+			continue
+		var short := display(cs).to_upper()
+		var r := order.find(str((m[c] as Dictionary).get("dex", "")))
+		r = 999 if r < 0 else r
+		if not rank.has(short) or r < int(rank[short]):
+			rank[short] = r
+			out[short] = cs
+	for c in m:
+		var cs := str(c)
+		if cs.contains(":") and not bool((m[c] as Dictionary).get("delisted", false)):
+			out[cs.to_upper()] = cs
 	return out
 
 
@@ -285,28 +340,21 @@ func parse_coins(text: String) -> PackedStringArray:
 		var list := PackedStringArray()
 		for part in text.replace(";", ",").replace(" ", ",").split(",", false):
 			var c := spot_coin(part)
-			if c != "" and not list.has(c) and list.size() < 8:
+			if c == "" and spot_pairs.is_empty():
+				c = part.strip_edges()
+			if c != "" and not list.has(c) and list.size() < MAX_COINS:
 				list.append(c)
 		return list
-	var known := {}
-	# Full names ("xyz:XYZ100") and short ones; Hyperliquid's own coins (loaded
-	# first) win a short name over a builder's.
-	for c in meta.keys():
-		if not is_spot(str(c)):
-			known[str(c).to_upper()] = c
-	for c in meta.keys():
-		if is_spot(str(c)):
-			continue
-		var short := display(str(c)).to_upper()
-		if not known.has(short):
-			known[short] = c
+	# Full names ("xyz:XYZ100") and short ones. A name no exchange lists yet is
+	# kept as typed: it shows once its market loads.
+	var known := build_perp_names(meta, dexes)
 	var out := PackedStringArray()
 	for part in text.replace(";", ",").replace(" ", ",").split(",", false):
 		var t := part.strip_edges().trim_suffix("-USD").trim_suffix("/USD")
 		if t == "":
 			continue
-		t = str(known.get(t.to_upper(), t.to_upper()))
-		if not out.has(t) and out.size() < 8:
+		t = str(known.get(t.to_upper(), t if t.contains(":") else t.to_upper()))
+		if not out.has(t) and out.size() < MAX_COINS:
 			out.append(t)
 	return out
 
@@ -636,12 +684,26 @@ func _fetch_ctxs() -> void:
 		if not list.is_empty():
 			dexes = list
 			_dexes_at = _now()
+	var read_all := true
 	for i in dexes.size():
 		var body := {"type": "metaAndAssetCtxs"}
 		if dexes[i] != "":
 			body["dex"] = dexes[i]
 		if parse_meta_and_ctxs(await _post(body), meta, ctxs, dexes[i], i):
 			prices_changed.emit()
+		else:
+			read_all = false
+	# Short names find their exchange; the strip redraws when that changes.
+	var names := build_perp_names(meta, dexes)
+	var known := perps_known or (read_all and _dexes_at > 0)
+	if not names.is_empty() and (names != perp_names or known != perps_known):
+		var before := coins()
+		perp_names = names
+		perps_known = known
+		if coins() != before:
+			perps_loaded.emit()
+			_sync_subs()
+			_spark_at = 0
 	# Spot: the pairs (names, sizes, prices) and every token's dollar price.
 	var sj: Variant = await _post({"type": "spotMetaAndAssetCtxs"})
 	var pairs := {}
