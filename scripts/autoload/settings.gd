@@ -58,6 +58,7 @@ const DEFAULTS := {
 	"claude_checked": false,
 	"seen_shell_intro": false,
 	"weather_unit": "auto",
+	"notepad_font_size": 16,
 	## Yahoo Finance symbols on the desktop's second screen.
 	"market_symbols": ["^GSPC", "^IXIC", "NVDA", "AAPL", "MSFT", "BTC-USD"],
 	"news_topic": "top",

@@ -117,7 +117,6 @@ func _ready() -> void:
 		await _wait(1.0)
 		main.notepad.open(main.taskbar._notepad_btn)
 		main.notepad._edit.text = "Groceries\n- oat milk\n- limes\n\nCall Rui about the weekend trip.\nIdea: tide wallpaper that follows the real moon."
-		main.notepad._status.text = main.notepad._count_text()
 		await _wait(0.9)
 		await shot("01n-notepad")
 		get_tree().quit()

@@ -7,6 +7,7 @@ const _HEAD := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"
 const SVGS := {
 	"play": "<path d=\"M7 4.8v14.4a1 1 0 0 0 1.5.86l12-7.2a1 1 0 0 0 0-1.72l-12-7.2A1 1 0 0 0 7 4.8z\" fill=\"currentColor\"/>",
 	"plus": "<path d=\"M12 5v14M5 12h14\"/>",
+	"minus": "<path d=\"M5 12h14\"/>",
 	"arrow_up": "<path d=\"M12 19V5M5.5 11.5 12 5l6.5 6.5\"/>",
 	"stop": "<rect x=\"6.5\" y=\"6.5\" width=\"11\" height=\"11\" rx=\"2.5\" fill=\"currentColor\" stroke=\"none\"/>",
 	"expand": "<path d=\"M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7\"/>",
