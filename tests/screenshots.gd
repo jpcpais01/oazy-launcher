@@ -113,6 +113,14 @@ func _ready() -> void:
 		await _avatar(main)
 		get_tree().quit()
 		return
+	if OS.get_environment("OAZY_SHOTS_ONLY") == "notepad":
+		await _wait(1.0)
+		main.notepad.open(main.taskbar._notepad_btn)
+		main.notepad._edit.text = "Groceries\n- oat milk\n- limes\n\nCall Rui about the weekend trip.\nIdea: tide wallpaper that follows the real moon."
+		await _wait(0.9)
+		await shot("01n-notepad")
+		get_tree().quit()
+		return
 	if OS.get_environment("OAZY_SHOTS_ONLY") == "tasks":
 		await _tasks_shots(main)
 		get_tree().quit()
@@ -150,6 +158,11 @@ func _ready() -> void:
 	await _wait(1.3)
 	await _music(main)
 	await _below(main)
+	main.notepad.open(main.taskbar._notepad_btn)
+	await _wait(0.9)
+	await shot("01n-notepad")
+	main.notepad.close()
+	await _wait(0.3)
 	main.weather.open(main.taskbar._weather_btn)
 	await _wait(0.9)
 	await shot("01b-weather")

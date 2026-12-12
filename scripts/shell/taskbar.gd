@@ -38,6 +38,8 @@ var calendar: CalendarFlyout
 var weather: WeatherFlyout
 var network: NetworkFlyout
 var tasks: TasksFlyout
+var notepad: NotepadFlyout
+var _notepad_btn: Button
 var orb: StartOrb
 var _glass: GlassPanel
 var _apps: Control
@@ -124,6 +126,7 @@ func _ready() -> void:
 	row.add_child(orb)
 	_start_corner()
 	row.add_child(_search_pill())
+	row.add_child(_notepad_button())
 	row.add_child(Kit.spacer(0, 0, true))
 
 	_battery = Kit.label("", 14, 600, App.TEXT_DIM)
@@ -238,6 +241,27 @@ func _search_pill() -> Control:
 	b.add_theme_stylebox_override("pressed", Kit.box(Color(1, 1, 1, 0.16), 999, Color(1, 1, 1, 0.2), 1, 16, 0))
 	b.pressed.connect(func() -> void: search_pressed.emit())
 	return b
+
+
+## The notepad's button, just right of the search pill.
+func _notepad_button() -> Button:
+	_notepad_btn = _tray_button(Vector2(34, 34), "Notepad")
+	_notepad_btn.icon = Icons.tex("notepad", 17, Color(1, 1, 1, 0.75))
+	_notepad_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notepad_btn.pressed.connect(toggle_notepad)
+	return _notepad_btn
+
+
+## The notepad lives in Start's layer with the tray's flyouts.
+func attach_notepad(n: NotepadFlyout) -> void:
+	notepad = n
+
+
+func toggle_notepad() -> void:
+	if notepad == null:
+		return
+	_close_flyouts(notepad)
+	notepad.toggle(_notepad_btn)
 
 
 ## The show desktop corner. Nothing is drawn: a button runs from the end of the
@@ -1054,7 +1078,7 @@ func open_tasks() -> void:
 
 ## Every tray flyout but `keep` closes, so only one is ever up.
 func _close_flyouts(keep: Flyout) -> void:
-	for f in [quick, calendar, weather, network, tasks]:
+	for f in [quick, calendar, weather, network, tasks, notepad]:
 		if f and f != keep:
 			f.close()
 
