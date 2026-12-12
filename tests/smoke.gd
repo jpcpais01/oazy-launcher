@@ -370,6 +370,8 @@ func _logic_tests() -> void:
 	check(Catalog.favorites().count(game_ref) == 1 and Catalog.is_favorite("app:C:/Games/Smoke Launcher.exe"), "one ref: favourited anywhere, one favourite")
 	Catalog.set_mock_apps(_mock_apps())
 
+	check(NotepadFlyout._word_count("") == 0 and NotepadFlyout._word_count(" two  words\nthree ") == 3, "notepad: word count")
+
 	# Weather: codes, units and reading the forecast offline.
 	check(Weather.kind_for(0) == "clear" and Weather.kind_for(2) == "partly" and Weather.kind_for(63) == "rain" and Weather.kind_for(81) == "rain", "weather: codes to icons")
 	check(Weather.kind_for(73) == "snow" and Weather.kind_for(96) == "storm" and Weather.kind_for(45) == "fog", "weather: more codes")

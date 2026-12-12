@@ -45,6 +45,7 @@ var calendar: CalendarFlyout
 var weather: WeatherFlyout
 var network: NetworkFlyout
 var tasks: TasksFlyout
+var notepad: NotepadFlyout
 
 
 func _ready() -> void:
@@ -104,6 +105,9 @@ func _ready() -> void:
 	tasks.main = self
 	start_layer.add_child(tasks)
 	taskbar.attach_tasks(tasks)
+	notepad = NotepadFlyout.new()
+	start_layer.add_child(notepad)
+	taskbar.attach_notepad(notepad)
 	# The orb is Claude now; the search pill (and right-clicking the orb) is Start.
 	taskbar.start_pressed.connect(assistant.toggle)
 	taskbar.start_alt_pressed.connect(start.toggle)
@@ -353,6 +357,7 @@ func _close_popups() -> void:
 	weather.close()
 	network.close()
 	tasks.close()
+	notepad.close()
 
 
 ## Claude finished or asked something while its popup was closed.
