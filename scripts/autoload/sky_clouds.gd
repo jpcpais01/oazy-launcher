@@ -1,26 +1,51 @@
 extends Node
-## Horizon's clouds (wallpaper style 9). They're real volumes, marched in 3D
-## with light gathered toward the sun, which is too heavy to run for every
-## screen pixel. So this renders them into a small offscreen texture, a
-## half the screen each way, and publishes it as the `sky_clouds`
-## global sampler that sky.gdshaderinc reads: the wallpaper, its reflection
-## in the lake and any glass mirroring it all share one cheap lookup.
+## Horizon (wallpaper style 9), drawn offscreen so the wallpaper itself, and
+## every glass panel that mirrors it, only read textures.
+##
+## The clouds are real volumes, marched in 3D with light gathered toward the
+## sun: too heavy for every screen pixel, so they render at half the screen
+## each way, at most 30 times a second, into the `sky_clouds` global sampler.
+##
+## The land never moves (only the light on it does), so it's baked: the
+## hill as seen (`sky_ground`, full size), as the lake mirrors it
+## (`sky_mirror`) and how far away each is (`sky_depth`). A full bake runs
+## once at start and on resize; when the time of day shifts the palette it
+## re-bakes a strip a frame, so it never costs a hitch.
 ##
 ## It only runs while something shows Horizon: the desktop wallpaper, or a
 ## Horizon preview card in Settings (they call hold/release).
 
 const SHADER := preload("res://shaders/sky_clouds.gdshader")
+const BAKE_SHADER := preload("res://shaders/sky_land.gdshader")
 const STYLE := 9
-## Offscreen size as a share of the screen.
+## Offscreen cloud size as a share of the screen, and cloud frames a
+## second at most; eco effects go smaller and slower.
 const SCALE := 0.5
+const ECO_SCALE := 0.36
+const CLOUD_HZ := 30.0
+const ECO_HZ := 20.0
+## Strips a light change is re-baked in, one a frame.
+const STRIPS := 12
+## How far the palette may drift before the land is re-baked.
+const DRIFT := 0.006
 
 var _vp: SubViewport
 var _rect: ColorRect
 var _mat: ShaderMaterial
+## mode 0 land, 1 mirror, 2 depth: each {vp, rect, mat, scale}.
+var _bakes: Array[Dictionary] = []
 var _holds := 0
 var _on := false
 ## Frames left to draw whole before blending resumes.
 var _fresh := 2
+var _since := 0.0
+## Next strip to bake, or -1 when the bake is up to date.
+var _strip := -1
+## Bake everything in one frame (start, resize).
+var _full := true
+var _baked := PackedFloat32Array()
+var _check := 0.0
+var _screen := Vector2(1920, 1080)
 
 
 func _ready() -> void:
@@ -40,9 +65,36 @@ func _ready() -> void:
 	_vp.add_child(_rect)
 	add_child(_vp)
 	RenderingServer.global_shader_parameter_set("sky_clouds", _vp.get_texture())
+	var names := ["sky_ground", "sky_mirror", "sky_depth"]
+	for mode in 3:
+		var b := {"scale": 1.0 if mode == 0 else 0.5}
+		var vp := SubViewport.new()
+		# Alpha carries coverage, so keep it.
+		vp.transparent_bg = true
+		vp.disable_3d = true
+		# Strips paint over the last bake.
+		vp.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
+		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		vp.size = Vector2i(16, 9)
+		var rect := ColorRect.new()
+		rect.color = Color.WHITE
+		var mat := ShaderMaterial.new()
+		mat.shader = BAKE_SHADER
+		mat.set_shader_parameter("wall_style", STYLE)
+		mat.set_shader_parameter("mode", mode)
+		rect.material = mat
+		vp.add_child(rect)
+		add_child(vp)
+		RenderingServer.global_shader_parameter_set(names[mode], vp.get_texture())
+		b["vp"] = vp
+		b["rect"] = rect
+		b["mat"] = mat
+		_bakes.append(b)
 	get_tree().root.size_changed.connect(_resize)
 	Settings.changed.connect(func(key: String, _v: Variant) -> void:
 		if key in ["wallpaper", "wallpaper_light", "effects"]:
+			if key == "effects":
+				_resize()
 			_refresh()
 	)
 	Music.toggled.connect(func(_on_: bool) -> void: _refresh())
@@ -63,43 +115,128 @@ func release() -> void:
 
 func _refresh() -> void:
 	var want := _holds > 0 or (not Music.on and Wallpaper.style_index(str(Settings.get_value("wallpaper"))) == STYLE)
-	_on = want
-	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if want else SubViewport.UPDATE_DISABLED
-	set_process(want)
-	if want:
+	if want and not _on:
 		_fresh = 2
+		_since = 1.0
+		_check = 0.0
+	_on = want
+	set_process(want)
+	if not want:
+		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		for b in _bakes:
+			b["vp"].render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
 		_sync_light()
 
 
 func _process(delta: float) -> void:
 	_sync_light()
-	# Start each run (and each new size) from a whole frame, then let the
-	# frames average: about the last eight count.
-	# Blend by elapsed time, not by frame: a slow frame keeps less of the
-	# old picture, so drifting clouds never leave trails.
-	_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else clampf(delta * 8.5, 0.14, 1.0))
-	_fresh = maxi(_fresh - 1, 0)
+	_since += delta
+	var hz := ECO_HZ if _eco() else CLOUD_HZ
+	if _since >= 1.0 / hz - 0.002 or _fresh > 0:
+		# Start each run (and each new size) from a whole frame, then let
+		# the frames average away the march's grain. A long gap (a slow PC)
+		# keeps less of the old picture, so drifting clouds never trail.
+		var a := 0.14 if _since < 0.07 else clampf(_since * 2.5, 0.14, 1.0)
+		_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else a)
+		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_fresh = maxi(_fresh - 1, 0)
+		_since = 0.0
+	_bake_step(delta)
+
+
+## Keep the baked land in step with the light: whole at once when it must
+## be, otherwise a strip a frame.
+func _bake_step(delta: float) -> void:
+	if _strip < 0 and not _full:
+		_check -= delta
+		if _check > 0.0:
+			return
+		_check = 2.0
+		if _drift(_palette()) < DRIFT:
+			return
+		_strip = 0
+	var key := _palette()
+	for b in _bakes:
+		var vp: SubViewport = b["vp"]
+		var rect: ColorRect = b["rect"]
+		var mat: ShaderMaterial = b["mat"]
+		var size := Vector2(vp.size)
+		mat.set_shader_parameter("target_px", size)
+		if _full:
+			rect.position = Vector2.ZERO
+			rect.size = size
+		else:
+			var y0 := floorf(size.y * _strip / STRIPS)
+			var y1 := floorf(size.y * (_strip + 1) / STRIPS)
+			rect.position = Vector2(0, y0)
+			rect.size = Vector2(size.x, y1 - y0)
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _full:
+		_full = false
+		_strip = -1
+		_baked = key
+	else:
+		_strip += 1
+		if _strip >= STRIPS:
+			_strip = -1
+			_baked = key
+
+
+func _palette() -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	for k in Wallpaper.PARAMS:
+		var c: Variant = _mat.get_shader_parameter(k)
+		if c is Color:
+			out.append_array([c.r, c.g, c.b])
+	return out
+
+
+func _drift(key: PackedFloat32Array) -> float:
+	if key.size() != _baked.size():
+		return 1.0
+	var d := 0.0
+	for i in key.size():
+		d = maxf(d, absf(key[i] - _baked[i]))
+	return d
 
 
 func _resize() -> void:
 	var s := Vector2(get_tree().root.size)
 	if s.x < 2.0 or s.y < 2.0:
 		s = Vector2(1920, 1080)
-	_vp.size = Vector2i(maxi(int(s.x * SCALE), 64), maxi(int(s.y * SCALE), 36))
+	_screen = s
+	var sc := ECO_SCALE if _eco() else SCALE
+	_vp.size = Vector2i(maxi(int(s.x * sc), 64), maxi(int(s.y * sc), 36))
 	_rect.size = Vector2(_vp.size)
 	_mat.set_shader_parameter("aspect", s.x / s.y)
+	for b in _bakes:
+		var vp: SubViewport = b["vp"]
+		vp.size = Vector2i(maxi(int(s.x * b["scale"]), 64), maxi(int(s.y * b["scale"]), 36))
+		b["mat"].set_shader_parameter("aspect", s.x / s.y)
 	_fresh = 2
+	_full = true
+
+
+func _eco() -> bool:
+	return Settings.get_value("effects") == "eco"
 
 
 ## The same light as the wallpaper: the desktop's, once it's up.
 func _sync_light() -> void:
+	var mats: Array[ShaderMaterial] = [_mat]
+	for b in _bakes:
+		mats.append(b["mat"])
 	if not Wallpaper.shared.is_empty():
 		for k in ["speed"] + Wallpaper.PARAMS:
 			if Wallpaper.shared.has(k):
-				_mat.set_shader_parameter(k, Wallpaper.shared[k])
+				for m in mats:
+					m.set_shader_parameter(k, Wallpaper.shared[k])
 		return
 	var t := Time.get_time_dict_from_system()
 	var p := Wallpaper.palette_for(str(Settings.get_value("wallpaper_light")), float(t["hour"]) + float(t["minute"]) / 60.0)
 	for i in Wallpaper.PARAMS.size():
-		_mat.set_shader_parameter(Wallpaper.PARAMS[i], p[i])
-	_mat.set_shader_parameter("speed", 0.35 if Settings.get_value("effects") == "eco" else 1.0)
+		for m in mats:
+			m.set_shader_parameter(Wallpaper.PARAMS[i], p[i])
+	for m in mats:
+		m.set_shader_parameter("speed", 0.35 if Settings.get_value("effects") == "eco" else 1.0)

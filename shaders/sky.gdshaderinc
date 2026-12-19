@@ -149,7 +149,7 @@ global uniform sampler2D sky_clouds : filter_linear, repeat_disable;
 
 const float SKY_BASE = 0.3;
 const float SKY_THICK = 0.16;
-const int SKY_STEPS = 30;
+const int SKY_STEPS = 22;
 
 float sky_hash3(vec3 p) {
 	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -265,7 +265,7 @@ vec4 sky_cloud_pass(vec2 uv, float ph, float jit) {
 		if (dens > 0.003) {
 			// Light: one close look with the full detail (so each lobe shades
 			// the creases next to it), then a few longer, cheaper steps.
-			float od = sky_density(p + sun_dir * 0.012, warp, ph, true) * 1.1;
+			float od = sky_density(p + sun_dir * 0.012, warp, ph, false) * 1.1;
 			for (int k = 1; k <= 3; k++) {
 				od += sky_density_lo(p + sun_dir * (0.02 * float(k * k)), warp, ph) * float(k);
 			}
@@ -301,26 +301,40 @@ vec3 sky_sky(vec2 uv, float ph) {
 	return texture(sky_clouds, uv).rgb;
 }
 
-// The land: a real heightfield, raymarched. A broad, grassy hill rises out
-// of the lake on the left and rolls down to the right; low hills line the
-// far shore. Where it dips under the water it makes the shoreline, with a
-// thin band of pale sand and turquoise shallows around it.
+// The land: a real heightfield. A broad, grassy hill rises out of the lake
+// on the left and rolls down to the right; low hills line the far shore.
+// Where it dips under the water it makes the shoreline.
+//
+// The camera never moves, so the land is marched and lit once, not every
+// frame: the SkyClouds autoload bakes it (sky_land.gdshader) into three
+// textures, a few strips a frame whenever the light changes. Each frame
+// then only adds what moves: cloud shadows and gusts over the grass, and
+// the ripples that break up its reflection.
+//   sky_ground  the land as seen, premultiplied, its coverage in alpha
+//   sky_mirror  the land as the still lake mirrors it, premultiplied
+//   sky_depth   how far away each is, 16 bits each (rg: land, ba: mirror)
+global uniform sampler2D sky_ground : filter_linear, repeat_disable;
+global uniform sampler2D sky_mirror : filter_linear, repeat_disable;
+global uniform sampler2D sky_depth : filter_nearest, repeat_disable;
+
+const vec3 SKY_SUN_DIR = vec3(0.38, 0.82, 0.28);
+
 float sky_land_base(vec2 p) {
-	// The big hill, its crest left of centre, and a long shoulder easing
-	// down toward the right.
+	// The big hill, its crest left of centre, a long shoulder easing down
+	// toward the right, and a lower rise behind it.
 	float h = 0.25 * exp(-pow((p.x + 0.42) / 0.85, 2.0) - pow((p.y - 1.6) / 0.7, 2.0));
 	h += 0.1 * exp(-pow((p.x - 0.35) / 0.6, 2.0) - pow((p.y - 1.45) / 0.5, 2.0));
+	h += 0.12 * exp(-pow((p.x - 1.1) / 0.9, 2.0) - pow((p.y - 3.4) / 0.8, 2.0));
 	// The far shore.
 	h += 0.13 * exp(-pow((p.x - 3.6) / 1.8, 2.0) - pow((p.y - 9.0) / 1.4, 2.0));
 	h += 0.08 * exp(-pow((p.x - 7.0) / 1.2, 2.0) - pow((p.y - 8.0) / 1.2, 2.0));
 	return h - 0.045;
 }
 
-// `oct` octaves of gentle rolls on top: more for shading up close.
+// `oct` octaves of rolls and hummocks on top: more for shading up close.
 float sky_land(vec2 p, int oct) {
 	float h = sky_land_base(p);
 	if (oct > 0) {
-		// Long rolls and smaller hummocks, so the light finds dips and swells.
 		float roll = sky_fbm(p * vec2(2.2, 2.8) + vec2(7.0, 3.0), 1e4, oct) - 0.5;
 		h += roll * 0.05 * smoothstep(-0.02, 0.05, h);
 	}
@@ -328,21 +342,20 @@ float sky_land(vec2 p, int oct) {
 }
 
 // March a ray from `ro` along `rd` to the land. Returns the distance, or -1.
-float sky_land_hit(vec3 ro, vec3 rd, float tmax, int steps) {
+float sky_land_hit(vec3 ro, vec3 rd, float tmax, int steps, int oct) {
 	float t = 0.02;
 	float prev_t = t;
-	float prev_d = ro.y + rd.y * t - sky_land(ro.xz + rd.xz * t, 2);
 	for (int i = 0; i < steps; i++) {
 		vec3 p = ro + rd * t;
-		float d = p.y - sky_land(p.xz, 2);
+		float d = p.y - sky_land(p.xz, oct);
 		if (d < 0.0) {
 			// Narrow it down between the last point above and this one.
 			float lo = prev_t;
 			float hi = t;
-			for (int k = 0; k < 5; k++) {
+			for (int k = 0; k < 7; k++) {
 				float mid = 0.5 * (lo + hi);
 				vec3 q = ro + rd * mid;
-				if (q.y - sky_land(q.xz, 2) < 0.0) {
+				if (q.y - sky_land(q.xz, oct) < 0.0) {
 					hi = mid;
 				} else {
 					lo = mid;
@@ -350,14 +363,17 @@ float sky_land_hit(vec3 ro, vec3 rd, float tmax, int steps) {
 			}
 			return 0.5 * (lo + hi);
 		}
-		if (t > tmax || p.y > 0.3) {
+		if (t > tmax || p.y > 0.4) {
 			break;
 		}
 		prev_t = t;
-		prev_d = d;
-		t += max(0.006 * t + 0.003, d * 0.6);
+		t += max(0.005 * t + 0.002, d * 0.5);
 	}
 	return -1.0;
+}
+
+vec3 sky_view(vec2 uv) {
+	return normalize(vec3((uv.x - 0.5) * aspect * 0.9, SKY_HZ - uv.y, 1.0));
 }
 
 // The screen point a direction above the horizon falls on, for reading the
@@ -367,66 +383,155 @@ vec2 sky_dir_uv(vec3 rd) {
 	return clamp(uv, vec2(0.001), vec2(0.999, SKY_HZ - 0.002));
 }
 
-vec3 sky_grass(vec3 p, vec3 rd, float t, float ph, bool fine) {
+// Distances, packed into two 8-bit channels, with more steps up close.
+// (1, 1) = nothing there.
+vec2 sky_enc_t(float t) {
+	if (t < 0.0) {
+		return vec2(1.0);
+	}
+	float v = min(sqrt(t / 16.0), 0.98) * 255.0;
+	return vec2(floor(v) / 255.0, fract(v));
+}
+
+// -1 for nothing there.
+float sky_dec_t(vec2 e) {
+	if (e.x > 0.99) {
+		return -1.0;
+	}
+	float v = (e.x * 255.0 + e.y) / 255.0;
+	return v * v * 16.0;
+}
+
+// The grass at p, lit, with the air between it and the eye (distance t).
+// Baked, so it can afford to be thorough. `su` is the screen point (for the
+// blades, which stand up facing the still camera); `fine` adds them.
+vec3 sky_grass(vec3 p, vec3 rd, float t, vec2 su, bool fine) {
 	float day = sky_day();
-	int oct = fine ? 5 : 2;
-	float e = 0.0015 + 0.0015 * t;
+	int oct = fine ? 4 : 3;
+	float e = 0.001 + 0.0012 * t;
 	float h = sky_land(p.xz, oct);
 	vec3 n = normalize(vec3(sky_land(p.xz - vec2(e, 0.0), oct) - sky_land(p.xz + vec2(e, 0.0), oct), 2.0 * e,
 		sky_land(p.xz - vec2(0.0, e), oct) - sky_land(p.xz + vec2(0.0, e), oct)));
-	vec3 sun = normalize(vec3(0.38, 0.82, 0.28));
-	float lambert = max(dot(n, sun), 0.0);
-	// Rich meadow green: warmer and lighter where the grass is long and dry,
-	// deep and cool in the lush patches, in big soft drifts across the hill.
+	vec3 sun = normalize(SKY_SUN_DIR);
+	// Grass scatters light: a softened, wrapped Lambert.
+	float ndl = dot(n, sun);
+	float lit = clamp((ndl + 0.3) / 1.3, 0.0, 1.0);
+	lit *= lit;
+	// Meadow colour in big soft drifts: deep and cool where it's lush,
+	// fresher green, and warm, drier patches.
 	float patch = sky_fbm(p.xz * vec2(3.0, 4.5) + vec2(11.0, 2.0), 1e4, 4);
-	float dry = sky_fbm(p.xz * vec2(7.0, 10.0) + vec2(3.0, 9.0), 1e4, 3);
-	vec3 lush = vec3(0.12, 0.33, 0.07);
-	vec3 mid = vec3(0.22, 0.45, 0.08);
-	vec3 warm = vec3(0.4, 0.5, 0.14);
-	vec3 albedo = mix(lush, mid, smoothstep(0.3, 0.62, patch));
-	albedo = mix(albedo, warm, smoothstep(0.55, 0.78, dry) * 0.6);
+	float dry = sky_fbm(p.xz * vec2(6.0, 9.0) + vec2(3.0, 9.0), 1e4, 4);
+	vec3 lush = vec3(0.1, 0.25, 0.075);
+	vec3 fresh = vec3(0.24, 0.45, 0.1);
+	vec3 warm = vec3(0.4, 0.45, 0.17);
+	vec3 albedo = mix(lush, fresh, smoothstep(0.32, 0.66, patch));
+	albedo = mix(albedo, warm, smoothstep(0.56, 0.8, dry) * 0.5);
+	// Clumps: darker hollows between tufts, at a few sizes.
+	float clump = sky_fbm(p.xz * vec2(38.0, 52.0) + vec2(1.3, 7.7), 1e5, 3);
+	albedo *= 0.8 + 0.4 * clump;
 	if (fine) {
-		// Tufts and clumps, then blades: finer marks the closer the grass.
-		float tuft = sky_fbm(p.xz * vec2(60.0, 90.0), 1e5, 3);
-		albedo *= 0.75 + 0.5 * tuft;
-		float blade = sky_noise(vec2(p.x * 900.0, p.z * 300.0 + p.y * 900.0), 1e6) * 0.6
-			+ sky_noise(vec2(p.x * 2100.0, p.z * 700.0 + p.y * 2100.0) + 5.0, 1e6) * 0.4;
-		albedo *= mix(1.0, 0.78 + 0.44 * blade, smoothstep(2.5, 0.3, t));
+		// Up close the grass grows a fine, upright grain; farther off it
+		// melts into the colour.
+		vec2 b = vec2(p.x, p.z * 0.35 + p.y * 2.5) / (0.0012 + 0.0008 * t);
+		float g = sky_noise(b, 1e6) * 0.6 + sky_noise(b * 2.1 + 3.7, 1e6) * 0.4;
+		albedo *= 1.0 + (g - 0.5) * 0.36 * smoothstep(3.0, 0.4, t);
 	}
-	// Sand, then wet sand, where the land meets the water.
-	float sand = 1.0 - smoothstep(0.0008, 0.0028, h);
-	albedo = mix(albedo, vec3(0.84, 0.78, 0.62), sand);
-	albedo *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.0008, h));
-	// Shadows of the real clouds overhead, cast along the sunlight.
-	vec2 cp = p.xz + sun.xz / sun.y * (SKY_BASE + SKY_THICK * 0.4 - p.y);
-	float cloud = smoothstep(0.0, 1.0, sky_cloud(cp, ph, 0));
-	float shadow = 1.0 - 0.45 * cloud * day;
+	// Wet, darker grass right at the water, then a thin line of sand.
+	float wet = 1.0 - smoothstep(0.0, 0.006, h);
+	albedo *= 1.0 - 0.3 * wet;
+	float sand = (1.0 - smoothstep(0.0004, 0.0016, h + (clump - 0.5) * 0.002));
+	albedo = mix(albedo, vec3(0.62, 0.58, 0.44), sand * 0.8);
 	// Hollows gather less sky.
-	float ao = clamp(0.75 + (h - sky_land(p.xz, 0)) * 14.0, 0.55, 1.0);
-	vec3 sun_col = mix(wall_glow.rgb, vec3(1.0, 0.97, 0.88), 0.5 * day) * mix(0.3, 1.0, day);
-	vec3 sky_col = mix(sky_horizon(), sky_zenith(), 0.5);
-	vec3 col = albedo * (sun_col * lambert * shadow * 1.25 + sky_col * (0.2 + 0.18 * n.y) * ao);
-	// Light through the blades where the slope turns from the sun.
-	col += vec3(0.16, 0.3, 0.04) * pow(max(dot(rd, sun), 0.0), 3.0) * shadow * 0.6 * day * (1.0 - sand);
-	// Wind: soft bands of sheen running over the grass as gusts pass.
-	float gust = 0.5 + 0.5 * wall_wave(ph, 50.0, p.x * 9.0 + p.z * 14.0 + 1.7 * wall_wave(ph, -21.0, p.x * 3.0));
-	col *= 1.0 + 0.1 * gust * gust * (1.0 - sand) * day;
-	// Grass seen edge-on glows: the sheen along every crest.
-	float edge = pow(1.0 - max(dot(n, -rd), 0.0), 4.0);
-	col += vec3(0.3, 0.4, 0.14) * edge * 0.35 * (0.4 + 0.6 * shadow) * day * (1.0 - sand);
-	// The palette's light at dusk and night.
+	float ao = clamp(0.7 + (h - sky_land(p.xz, 1)) * 16.0, 0.5, 1.0);
+	ao *= 0.82 + 0.18 * clump;
+	vec3 sun_col = mix(wall_glow.rgb, vec3(1.0, 0.96, 0.86), 0.5 * day) * mix(0.3, 1.0, day);
+	vec3 sky_col = mix(sky_horizon(), sky_zenith(), 0.6);
+	vec3 col = albedo * (sun_col * lit * 1.5 + sky_col * (0.22 + 0.16 * n.y) * ao);
+	// Light through the blades on slopes turned from the sun, and a soft
+	// sheen on grass seen edge-on.
+	float back = pow(clamp(dot(rd, sun) * 0.5 + 0.5, 0.0, 1.0), 4.0);
+	col += vec3(0.2, 0.32, 0.04) * back * 0.35 * day * (1.0 - sand);
+	float edge = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+	col += vec3(0.32, 0.4, 0.16) * edge * 0.28 * day * (1.0 - sand);
+	// The palette's light at dawn, dusk and night.
 	float dim = 1.0 - day * day;
 	col = mix(col, col * (wall_c.rgb * 1.4 + 0.25), 0.75 * dim) * (1.0 - 0.4 * dim);
-	// Air between here and the eye.
-	col = mix(col, sky_horizon(), 1.0 - exp(-t * 0.16));
+	// Air between here and the eye: farther hills go pale and blue.
+	col = mix(col, sky_horizon() * 0.97, 1.0 - exp(-t * 0.18));
 	return col;
+}
+
+// One texel of a bake. mode 0: the land, four samples a pixel for clean
+// edges and blades. 1: the land as the lake mirrors it. 2: distances.
+vec4 sky_bake(vec2 uv, int mode, vec2 px) {
+	vec3 ro = vec3(0.0, SKY_CAM, 0.0);
+	if (mode == 0) {
+		vec3 acc = vec3(0.0);
+		float cov = 0.0;
+		vec2 offs[4] = {vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(0.125, 0.375), vec2(-0.375, 0.125)};
+		for (int i = 0; i < 4; i++) {
+			vec2 u = uv + offs[i] * px;
+			vec3 rd = sky_view(u);
+			if (rd.y > 0.2) {
+				continue;
+			}
+			float tl = sky_land_hit(ro, rd, 16.0, 110, 4);
+			float tw = rd.y < 0.0 ? SKY_CAM / -rd.y : 1e9;
+			if (tl > 0.0 && tl < tw) {
+				acc += sky_grass(ro + rd * tl, rd, tl, u, true);
+				cov += 1.0;
+			}
+		}
+		return vec4(acc * 0.25, cov * 0.25);
+	}
+	vec3 rd = sky_view(uv);
+	float tl = -1.0;
+	float tm = -1.0;
+	vec3 col = vec3(0.0);
+	if (mode == 2 && rd.y < 0.2) {
+		tl = sky_land_hit(ro, rd, 16.0, 110, 4);
+		if (rd.y < 0.0 && tl > SKY_CAM / -rd.y) {
+			tl = -1.0;
+		}
+	}
+	if (rd.y < 0.0) {
+		// The mirror: the same land seen from as far below the water as the
+		// eye is above it.
+		float tw = SKY_CAM / -rd.y;
+		vec3 mrd = vec3(rd.x, -rd.y, rd.z);
+		vec3 wp = vec3(0.0, -SKY_CAM, 0.0) + mrd * tw;
+		float tr = sky_land_hit(wp + vec3(0.0, 0.0005, 0.0), mrd, 12.0, 80, 3);
+		if (tr > 0.0) {
+			tm = tw + tr;
+			if (mode == 1) {
+				col = sky_grass(wp + mrd * tr, mrd, tm, uv, false);
+			}
+		}
+	}
+	if (mode == 1) {
+		return tm > 0.0 ? vec4(col, 1.0) : vec4(0.0);
+	}
+	return vec4(sky_enc_t(tl), sky_enc_t(tm));
+}
+
+// What moves over the baked land each frame at world point p, distance t:
+// the shadows of the real clouds overhead, cast along the sunlight, and
+// gusts of wind brushing over the grass.
+float sky_land_light(vec3 p, float t, float ph) {
+	float day = sky_day();
+	vec3 sun = normalize(SKY_SUN_DIR);
+	vec2 cp = p.xz + sun.xz / sun.y * (SKY_BASE + SKY_THICK * 0.4 - p.y);
+	float cloud = smoothstep(0.0, 1.0, sky_cloud(cp, ph, 0));
+	float near = exp(-t * 0.18);
+	float k = 1.0 - 0.42 * cloud * day * near;
+	float gust = 0.5 + 0.5 * wall_wave(ph, 50.0, p.x * 9.0 + p.z * 14.0 + 1.7 * wall_wave(ph, -21.0, p.x * 3.0));
+	return k * (1.0 + 0.09 * gust * gust * day * near);
 }
 
 // The lake's surface at a world point: its slope (d/dx, d/dz). A calm lake
 // is mostly fine ripples, in two sheets of noise sliding past each other,
-// over a couple of faint, long swells. Ripples run across the view, so far
-// off they close up into the thin bright lines real water shows. Everything
-// moves whole repeats an hour.
+// over a couple of faint, long swells. Everything moves whole repeats an
+// hour.
 float sky_ripple_h(vec2 p, float ph) {
 	float k = ph / 6.2831853;
 	return sky_noise(p * vec2(45.0, 110.0) + vec2(k * wall_cycles(8.0) * 512.0, 0.0), 512.0) * 0.6
@@ -453,31 +558,28 @@ vec2 sky_waves(vec2 p, float ph, float z) {
 	return sl;
 }
 
-// Where a ray from the eye ends up: land, sky, or the lake (which mirrors
-// both).
-vec3 sky_ray(vec2 uv, vec3 rd, float ph) {
-	vec3 ro = vec3(0.0, SKY_CAM, 0.0);
-	float tl = rd.y < 0.16 ? sky_land_hit(ro, rd, 14.0, 72) : -1.0;
-	float tw = rd.y < 0.0 ? SKY_CAM / -rd.y : 1e9;
-	if (tl > 0.0 && tl < tw) {
-		return sky_grass(ro + rd * tl, rd, tl, ph, true);
-	}
-	if (rd.y >= 0.0) {
-		return sky_sky(uv, ph);
-	}
-	// The lake.
+// The lake at a screen point below eye level: the sky and the land
+// mirrored in its ripples, over clear water.
+vec3 sky_lake(vec2 uv, vec3 rd, float ph) {
 	float day = sky_day();
-	vec3 p = ro + rd * tw;
+	float tw = SKY_CAM / -rd.y;
+	vec3 p = vec3(0.0, SKY_CAM, 0.0) + rd * tw;
 	vec2 sl = sky_waves(p.xz, ph, p.z);
 	vec3 nrm = normalize(vec3(-sl.x, 1.0, -sl.y));
 	vec3 rr = reflect(rd, nrm);
 	rr.y = max(rr.y, 0.002);
-	vec3 refl;
-	float tr = sky_land_hit(p + vec3(0.0, 0.001, 0.0), rr, 10.0, 48);
-	if (tr > 0.0) {
-		refl = sky_grass(p + rr * tr, rr, tr + tw, ph, false);
-	} else {
-		refl = sky_sky(sky_dir_uv(rr), ph);
+	vec3 refl = sky_sky(sky_dir_uv(rr), ph);
+	// The mirrored land, read where the rippled reflection points.
+	vec2 muv = vec2(0.5 + rr.x / rr.z / (aspect * 0.9), SKY_HZ + rr.y / rr.z);
+	vec4 m = texture(sky_mirror, muv);
+	if (m.a > 0.002) {
+		float t = sky_dec_t(texture(sky_depth, muv).ba);
+		float k = 1.0;
+		if (t > 0.0) {
+			vec3 v = sky_view(muv);
+			k = sky_land_light(vec3(0.0, -SKY_CAM, 0.0) + vec3(v.x, -v.y, v.z) * t, t, ph);
+		}
+		refl = refl * (1.0 - m.a) + m.rgb * k;
 	}
 	// Fresnel: a mirror at a glance far off, clear water underfoot.
 	float cos_v = max(dot(-rd, nrm), 0.0);
@@ -485,7 +587,7 @@ vec3 sky_ray(vec2 uv, vec3 rd, float ph) {
 	fres = mix(fres, 1.0, 0.25);
 	// What's under the surface: deep teal far out, turquoise shallows over
 	// pale sand around the shore, with drifting caustic light on the bottom.
-	float depth = clamp(-sky_land(p.xz, 0), 0.0, 0.05);
+	float depth = clamp(-sky_land_base(p.xz), 0.0, 0.05);
 	float shallow = 1.0 - smoothstep(0.0, 0.025, depth);
 	vec3 deep_col = mix(wall_b.rgb, wall_a.rgb, 0.45) * 0.55;
 	vec3 shallow_col = mix(mix(wall_b.rgb, wall_c.rgb, 0.4), mix(vec3(0.6, 0.9, 0.84), accent.rgb, 0.2), 0.45) * 1.1;
@@ -499,15 +601,27 @@ vec3 sky_ray(vec2 uv, vec3 rd, float ph) {
 	// Sun glitter on the tiniest facets, under the sun.
 	vec3 sun_v = normalize(vec3(0.42, 0.42, 1.0));
 	float spec = pow(max(dot(rr, sun_v), 0.0), 420.0);
-	spec *= smoothstep(0.62, 0.8, sky_noise(p.xz * vec2(260.0, 520.0) + vec2(ph / 6.2831853 * wall_cycles(1.0) * 512.0, 0.0), 512.0));
+	if (spec > 0.001) {
+		spec *= smoothstep(0.62, 0.8, sky_noise(p.xz * vec2(260.0, 520.0) + vec2(ph / 6.2831853 * wall_cycles(1.0) * 512.0, 0.0), 512.0));
+	}
 	col += wall_glow.rgb * spec * 2.4 * mix(0.3, 1.0, day);
-	// A lap of light where the water meets the sand.
+	// A lap of light where the water meets the shore.
 	float lap = smoothstep(0.004, 0.0, depth) * (0.6 + 0.4 * wall_wave(ph, 40.0, p.x * 80.0 + p.z * 40.0));
 	col += vec3(0.9, 0.97, 1.0) * lap * 0.18 * day;
 	return col;
 }
 
 vec3 wall_sky(vec2 uv, float ph) {
-	vec3 rd = normalize(vec3((uv.x - 0.5) * aspect * 0.9, SKY_HZ - uv.y, 1.0));
-	return wall_vignette(sky_ray(uv, rd, ph), uv);
+	vec3 rd = sky_view(uv);
+	vec3 col = rd.y >= 0.0 ? sky_sky(uv, ph) : sky_lake(uv, rd, ph);
+	vec4 land = texture(sky_ground, uv);
+	if (land.a > 0.002) {
+		float t = sky_dec_t(texture(sky_depth, uv).rg);
+		float k = 1.0;
+		if (t > 0.0) {
+			k = sky_land_light(vec3(0.0, SKY_CAM, 0.0) + rd * t, t, ph);
+		}
+		col = col * (1.0 - land.a) + land.rgb * k;
+	}
+	return wall_vignette(col, uv);
 }

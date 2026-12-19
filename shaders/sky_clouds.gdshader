@@ -15,6 +15,11 @@ void fragment() {
 	vec2 px = floor(FRAGCOORD.xy);
 	float ign = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
 	float jit = fract(ign + fract(TIME * 37.0820393));
-	vec4 c = sky_cloud_pass(UV, TIME * (6.2831853 / 3600.0), jit);
-	COLOR = vec4(mix(sky_air(UV), c.rgb, c.a), accum);
+	vec3 col = sky_air(UV);
+	// Sky the hill hides needs no clouds.
+	if (texture(sky_ground, UV).a < 0.999) {
+		vec4 c = sky_cloud_pass(UV, TIME * (6.2831853 / 3600.0), jit);
+		col = mix(col, c.rgb, c.a);
+	}
+	COLOR = vec4(col, accum);
 }
