@@ -75,6 +75,12 @@ func _ready() -> void:
 	)
 	chosen = str(Settings.get_value("wallpaper")) == style_id
 	sync_look()
+	# Horizon's clouds come from an offscreen pass; keep it running while
+	# this preview is around.
+	if Wallpaper.style_index(style_id) == SkyClouds.STYLE:
+		SkyClouds.hold()
+		tree_entered.connect(SkyClouds.hold)
+		tree_exiting.connect(SkyClouds.release)
 
 
 func set_chosen(v: bool) -> void:

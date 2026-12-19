@@ -24,6 +24,11 @@ config/windows_native_icon="res://assets/icon.ico"
 
 [shader_globals]
 
+sky_clouds={
+"type": "sampler2D",
+"value": ""
+}
+
 music_bands0={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)
@@ -119,6 +124,7 @@ Art="*res://scripts/autoload/art.gd"
 Updater="*res://scripts/autoload/updater.gd"
 Host="*res://scripts/autoload/host.gd"
 Music="*res://scripts/autoload/music.gd"
+SkyClouds="*res://scripts/autoload/sky_clouds.gd"
 Catalog="*res://scripts/autoload/catalog.gd"
 Weather="*res://scripts/autoload/weather.gd"
 Network="*res://scripts/autoload/network.gd"
