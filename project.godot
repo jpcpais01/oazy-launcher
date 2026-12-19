@@ -29,6 +29,21 @@ sky_clouds={
 "value": ""
 }
 
+sky_ground={
+"type": "sampler2D",
+"value": ""
+}
+
+sky_mirror={
+"type": "sampler2D",
+"value": ""
+}
+
+sky_depth={
+"type": "sampler2D",
+"value": ""
+}
+
 music_bands0={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)
