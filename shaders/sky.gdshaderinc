@@ -143,7 +143,7 @@ vec3 sky_air(vec2 uv) {
 // 3D with light gathered toward the sun (Beer's law, powder, a forward
 // scattering lobe for the silver rims). That's too heavy to run per screen
 // pixel, so the SkyClouds autoload renders it into a small texture (`sky_clouds`,
-// a third of the screen each way) with sky_clouds.gdshader, and everything
+// half the screen each way) with sky_clouds.gdshader, and everything
 // here just reads it: the wallpaper, its reflection in the lake, the glass.
 global uniform sampler2D sky_clouds : filter_linear, repeat_disable;
 
@@ -193,14 +193,23 @@ float sky_density(vec3 p, vec2 warp, float ph, bool detail) {
 	if (shape <= 0.02) {
 		return 0.0;
 	}
-	vec3 q = p * SKY_FREQ * vec3(1.7, 2.6, 1.7) + vec3(sky_drift(ph, 1.0) * 1.7 + warp.x, 0.0, warp.y);
-	float n = sky_noise3(q, SKY_PER * 1.7) * 0.64 + sky_noise3(q * 2.02 + vec3(0.0, 3.3, 7.1), SKY_PER * 3.4 + 0.04) * 0.36;
+	// Scales are chosen so every repeat stays a whole number of cells, or
+	// the hourly wrap would show.
+	vec3 q = p * SKY_FREQ * vec3(1.75, 2.6, 1.75) + vec3(sky_drift(ph, 1.0) * 1.75 + warp.x, 0.0, warp.y);
+	// Billowed noise: rounded lobes with creases between them, so a cloud
+	// is a heap of puffs rather than one blob.
+	float n0 = sky_noise3(q, SKY_PER * 1.75);
+	float n1 = 1.0 - abs(sky_noise3(q * 2.0 + vec3(0.0, 3.3, 7.1), SKY_PER * 3.5) * 2.0 - 1.0);
+	float n = n0 * 0.5 + n1 * 0.5;
 	float d = (n - (1.0 - shape)) / max(shape, 0.06);
-	if (detail && d > -0.2 && d < 0.6) {
-		vec3 r = q * 4.1 + vec3(sky_drift(ph, 2.0) * 7.0, 0.0, 0.0);
-		d -= (1.0 - sky_noise3(r, SKY_PER * 7.0)) * 0.4 * (1.0 - d);
+	if (detail && d > -0.25 && d < 0.7) {
+		// Cauliflower: two finer octaves bite into the edges, turning over
+		// a little faster than the cloud drifts.
+		vec3 r = q * 4.0 + vec3(sky_drift(ph, 2.0) * 7.0, 0.0, 0.0);
+		float m = sky_noise3(r, SKY_PER * 7.0) * 0.62 + sky_noise3(r * 2.0 + 5.1, SKY_PER * 14.0) * 0.38;
+		d -= (1.0 - m) * 0.65 * (1.0 - clamp(d, 0.0, 1.0));
 	}
-	return clamp(d * 1.6, 0.0, 1.0);
+	return clamp(d * 3.6, 0.0, 1.0);
 }
 
 // A cheap stand-in for the density, for light marched toward the sun.
@@ -251,16 +260,17 @@ vec4 sky_cloud_pass(vec2 uv, float ph, float jit) {
 		vec3 p = dir * t;
 		float dens = sky_density(p, warp, ph, true);
 		if (dens > 0.003) {
-			// Light: march a few short steps toward the sun.
-			float od = 0.0;
+			// Light: one close look with the full detail (so each lobe shades
+			// the creases next to it), then a few longer, cheaper steps.
+			float od = sky_density(p + sun_dir * 0.012, warp, ph, true) * 1.1;
 			for (int k = 1; k <= 3; k++) {
 				od += sky_density_lo(p + sun_dir * (0.02 * float(k * k)), warp, ph) * float(k);
 			}
-			float beer = exp(-od * 0.65);
+			float beer = exp(-od * 0.45);
 			float powder = 1.0 - exp(-dens * 3.0 - od * 0.6);
 			float hn = clamp((p.y - SKY_BASE) / SKY_THICK, 0.0, 1.0);
 			vec3 amb_c = mix(amb_low, amb_top, smoothstep(0.0, 1.0, hn));
-			vec3 c = amb_c * 0.64 + sun_col * beer * mix(0.55, 1.0, powder) * phase * 0.85;
+			vec3 c = amb_c * 0.6 + sun_col * beer * mix(0.6, 1.0, powder) * phase * 1.0;
 			float a = 1.0 - exp(-dens * dt * 170.0);
 			acc += c * a * trans;
 			trans *= 1.0 - a;
@@ -279,17 +289,10 @@ vec4 sky_cloud_pass(vec2 uv, float ph, float jit) {
 	return vec4(cloud, cover * smoothstep(0.08, 0.35, haze));
 }
 
-// The sky at a screen point above eye level, clouds and all.
+// The sky at a screen point above eye level, clouds and all: the offscreen
+// pass has already drawn both.
 vec3 sky_sky(vec2 uv, float ph) {
-	vec3 col = sky_air(uv);
-	// A small tent filter over the low-resolution clouds smooths their grain.
-	vec2 tx = 1.0 / vec2(textureSize(sky_clouds, 0));
-	vec4 c = texture(sky_clouds, uv) * 0.4;
-	c += texture(sky_clouds, uv + tx * vec2(0.7, 0.35)) * 0.15;
-	c += texture(sky_clouds, uv + tx * vec2(-0.7, -0.35)) * 0.15;
-	c += texture(sky_clouds, uv + tx * vec2(-0.35, 0.7)) * 0.15;
-	c += texture(sky_clouds, uv + tx * vec2(0.35, -0.7)) * 0.15;
-	return mix(col, c.rgb, c.a);
+	return texture(sky_clouds, uv).rgb;
 }
 
 // Top edge of the green hill (screen y) at screen x.
