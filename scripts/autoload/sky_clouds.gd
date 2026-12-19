@@ -71,11 +71,13 @@ func _refresh() -> void:
 		_sync_light()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_sync_light()
 	# Start each run (and each new size) from a whole frame, then let the
 	# frames average: about the last eight count.
-	_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else 0.14)
+	# Blend by elapsed time, not by frame: a slow frame keeps less of the
+	# old picture, so drifting clouds never leave trails.
+	_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else clampf(delta * 8.5, 0.14, 1.0))
 	_fresh = maxi(_fresh - 1, 0)
 
 

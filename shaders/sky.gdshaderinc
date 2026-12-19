@@ -10,9 +10,9 @@
 // TIME wrap never shows.
 
 const float SKY_PER = 64.0;      // noise cells before it repeats sideways
-const float SKY_FREQ = 4.2;      // cloud noise cells per world unit
+const float SKY_FREQ = 3.0;      // cloud noise cells per world unit
 const float SKY_HZ = 0.72;       // eye level, as a share of the screen height
-const float SKY_SHORE = 0.86;    // where the hill meets the near lake
+const float SKY_CAM = 0.05;      // eye height above the lake
 const vec2 SKY_SUN = vec2(0.84, -0.06);
 
 float sky_hash(vec2 p) {
@@ -148,7 +148,7 @@ vec3 sky_air(vec2 uv) {
 global uniform sampler2D sky_clouds : filter_linear, repeat_disable;
 
 const float SKY_BASE = 0.3;
-const float SKY_THICK = 0.13;
+const float SKY_THICK = 0.16;
 const int SKY_STEPS = 30;
 
 float sky_hash3(vec3 p) {
@@ -199,17 +199,20 @@ float sky_density(vec3 p, vec2 warp, float ph, bool detail) {
 	// Billowed noise: rounded lobes with creases between them, so a cloud
 	// is a heap of puffs rather than one blob.
 	float n0 = sky_noise3(q, SKY_PER * 1.75);
-	float n1 = 1.0 - abs(sky_noise3(q * 2.0 + vec3(0.0, 3.3, 7.1), SKY_PER * 3.5) * 2.0 - 1.0);
-	float n = n0 * 0.5 + n1 * 0.5;
+	float n1 = abs(sky_noise3(q * 2.0 + vec3(0.0, 3.3, 7.1), SKY_PER * 3.5) * 2.0 - 1.0);
+	float n = n0 * 0.55 + n1 * 0.6;
 	float d = (n - (1.0 - shape)) / max(shape, 0.06);
 	if (detail && d > -0.25 && d < 0.7) {
 		// Cauliflower: two finer octaves bite into the edges, turning over
 		// a little faster than the cloud drifts.
 		vec3 r = q * 4.0 + vec3(sky_drift(ph, 2.0) * 7.0, 0.0, 0.0);
-		float m = sky_noise3(r, SKY_PER * 7.0) * 0.62 + sky_noise3(r * 2.0 + 5.1, SKY_PER * 14.0) * 0.38;
-		d -= (1.0 - m) * 0.65 * (1.0 - clamp(d, 0.0, 1.0));
+		float m = abs(sky_noise3(r, SKY_PER * 7.0) * 2.0 - 1.0) * 0.55
+			+ abs(sky_noise3(r * 2.0 + 5.1, SKY_PER * 14.0) * 2.0 - 1.0) * 0.3
+			+ sky_noise3(r * 4.0 + 9.7, SKY_PER * 28.0) * 0.15;
+		m = min(m * 1.35, 1.0);
+		d -= (1.0 - m) * 0.8 * (1.0 - clamp(d, 0.0, 1.0));
 	}
-	return clamp(d * 3.6, 0.0, 1.0);
+	return clamp(d * 4.5, 0.0, 1.0);
 }
 
 // A cheap stand-in for the density, for light marched toward the sun.
@@ -234,7 +237,7 @@ vec4 sky_cloud_pass(vec2 uv, float ph, float jit) {
 	float t0 = SKY_BASE / dir.y;
 	float t1 = (SKY_BASE + SKY_THICK) / dir.y;
 	float z0 = t0 * dir.z;
-	float haze = exp(-z0 * 0.085);
+	float haze = exp(-z0 * 0.16);
 	if (haze < 0.08) {
 		return vec4(sky_horizon(), 0.0);
 	}
@@ -266,11 +269,14 @@ vec4 sky_cloud_pass(vec2 uv, float ph, float jit) {
 			for (int k = 1; k <= 3; k++) {
 				od += sky_density_lo(p + sun_dir * (0.02 * float(k * k)), warp, ph) * float(k);
 			}
-			float beer = exp(-od * 0.45);
+			// Light scattered many times inside the cloud: a dimmer, longer
+			// reach on top of the direct beam keeps the cores soft and bright
+			// while the bases still fall into shade.
+			float beer = exp(-od * 0.9) + 0.45 * exp(-od * 0.25) + 0.2 * exp(-od * 0.08);
 			float powder = 1.0 - exp(-dens * 3.0 - od * 0.6);
 			float hn = clamp((p.y - SKY_BASE) / SKY_THICK, 0.0, 1.0);
 			vec3 amb_c = mix(amb_low, amb_top, smoothstep(0.0, 1.0, hn));
-			vec3 c = amb_c * 0.6 + sun_col * beer * mix(0.6, 1.0, powder) * phase * 1.0;
+			vec3 c = amb_c * mix(0.3, 0.62, hn) + sun_col * beer * mix(0.5, 1.0, powder) * phase * 0.95;
 			float a = 1.0 - exp(-dens * dt * 170.0);
 			acc += c * a * trans;
 			trans *= 1.0 - a;
@@ -295,198 +301,213 @@ vec3 sky_sky(vec2 uv, float ph) {
 	return texture(sky_clouds, uv).rgb;
 }
 
-// Top edge of the green hill (screen y) at screen x.
-float sky_hill_y(float x) {
-	float y = 0.625 + 0.26 * (x - 0.34) * (x - 0.34);
-	float s = smoothstep(0.45, 1.1, x);
-	// A gentle second swell on the way down keeps it from looking drawn.
-	return y + 0.07 * s * s - 0.008 * exp(-pow((x - 0.72) / 0.07, 2.0));
+// The land: a real heightfield, raymarched. A broad, grassy hill rises out
+// of the lake on the left and rolls down to the right; low hills line the
+// far shore. Where it dips under the water it makes the shoreline, with a
+// thin band of pale sand and turquoise shallows around it.
+float sky_land_base(vec2 p) {
+	// The big hill, its crest left of centre, and a long shoulder easing
+	// down toward the right.
+	float h = 0.25 * exp(-pow((p.x + 0.42) / 0.85, 2.0) - pow((p.y - 1.6) / 0.7, 2.0));
+	h += 0.1 * exp(-pow((p.x - 0.35) / 0.6, 2.0) - pow((p.y - 1.45) / 0.5, 2.0));
+	// The far shore.
+	h += 0.13 * exp(-pow((p.x - 3.6) / 1.8, 2.0) - pow((p.y - 9.0) / 1.4, 2.0));
+	h += 0.08 * exp(-pow((p.x - 7.0) / 1.2, 2.0) - pow((p.y - 8.0) / 1.2, 2.0));
+	return h - 0.045;
 }
 
-// The crest as drawn: the hill's line plus the finest tips of grass.
-float sky_crest_y(float x) {
-	float tips = sky_noise(vec2(x * 1900.0, 0.5), 1e6) + 0.6 * sky_noise(vec2(x * 4100.0, 3.5), 1e6);
-	return sky_hill_y(x) + 0.0012 - 0.0016 * tips;
+// `oct` octaves of gentle rolls on top: more for shading up close.
+float sky_land(vec2 p, int oct) {
+	float h = sky_land_base(p);
+	if (oct > 0) {
+		// Long rolls and smaller hummocks, so the light finds dips and swells.
+		float roll = sky_fbm(p * vec2(2.2, 2.8) + vec2(7.0, 3.0), 1e4, oct) - 0.5;
+		h += roll * 0.05 * smoothstep(-0.02, 0.05, h);
+	}
+	return h;
 }
 
-// Low, hazy hills on the far shore, on the right.
-float sky_far_y(float x) {
-	return SKY_HZ - 0.012 - 0.024 * exp(-pow((x - 0.82) / 0.11, 2.0)) - 0.006 * sin(x * 23.0 + 1.0) - 0.01 * exp(-pow((x - 0.97) / 0.06, 2.0));
+// March a ray from `ro` along `rd` to the land. Returns the distance, or -1.
+float sky_land_hit(vec3 ro, vec3 rd, float tmax, int steps) {
+	float t = 0.02;
+	float prev_t = t;
+	float prev_d = ro.y + rd.y * t - sky_land(ro.xz + rd.xz * t, 2);
+	for (int i = 0; i < steps; i++) {
+		vec3 p = ro + rd * t;
+		float d = p.y - sky_land(p.xz, 2);
+		if (d < 0.0) {
+			// Narrow it down between the last point above and this one.
+			float lo = prev_t;
+			float hi = t;
+			for (int k = 0; k < 5; k++) {
+				float mid = 0.5 * (lo + hi);
+				vec3 q = ro + rd * mid;
+				if (q.y - sky_land(q.xz, 2) < 0.0) {
+					hi = mid;
+				} else {
+					lo = mid;
+				}
+			}
+			return 0.5 * (lo + hi);
+		}
+		if (t > tmax || p.y > 0.3) {
+			break;
+		}
+		prev_t = t;
+		prev_d = d;
+		t += max(0.006 * t + 0.003, d * 0.6);
+	}
+	return -1.0;
 }
 
-vec3 sky_hill(vec2 uv, float ph) {
-	float top = sky_hill_y(uv.x);
-	float below = max(uv.y - top, 0.0);
-	float depth = clamp(below / max(SKY_SHORE - top, 0.01), 0.0, 1.0);
+// The screen point a direction above the horizon falls on, for reading the
+// offscreen sky.
+vec2 sky_dir_uv(vec3 rd) {
+	vec2 uv = vec2(0.5 + rd.x / rd.z / (aspect * 0.9), SKY_HZ - rd.y / rd.z);
+	return clamp(uv, vec2(0.001), vec2(0.999, SKY_HZ - 0.002));
+}
+
+vec3 sky_grass(vec3 p, vec3 rd, float t, float ph, bool fine) {
 	float day = sky_day();
-	// Where on the ground this is: the crest far off, the shore close by.
-	float gz = mix(2.2, 0.55, pow(depth, 0.7));
-	vec2 g = vec2((uv.x - 0.5) * aspect * gz, gz);
-	// A rough surface normal: the crest faces up, the slope below turns
-	// toward the viewer, and its sides follow the line of the hill.
-	float slope = (sky_hill_y(uv.x + 0.004) - sky_hill_y(uv.x - 0.004)) / 0.008;
-	vec3 n = normalize(vec3(-slope * 0.9, 1.0 - depth * 0.75, depth * 0.9 + 0.1));
-	// Gentle rolls across the slope bend it a little more.
-	float roll = sky_fbm(g * vec2(1.3, 2.6) + vec2(4.0, 1.0), 1e4, 3);
-	n = normalize(n + vec3(0.0, (roll - 0.5) * 0.9, (roll - 0.5) * 0.5));
-	vec3 sun_l = normalize(vec3(0.5, 0.75, -0.42));
-	float lambert = clamp(dot(n, sun_l), 0.0, 1.0);
-	// Lush, a little turquoise: yellow-green where the sun lands, deep
-	// emerald in shade, with patches where the grass grows longer or drier.
-	vec3 sunlit = vec3(0.56, 0.82, 0.24);
-	vec3 shade = vec3(0.12, 0.42, 0.2);
-	float patch = sky_fbm(g * 5.0 + vec2(11.0, 2.0), 1e4, 3);
-	sunlit = mix(sunlit, vec3(0.42, 0.76, 0.2), smoothstep(0.4, 0.65, patch));
-	vec3 col = mix(shade, sunlit, smoothstep(0.05, 0.95, lambert));
-	col += vec3(0.04, 0.08, 0.06) * (1.0 - depth);
+	int oct = fine ? 5 : 2;
+	float e = 0.0015 + 0.0015 * t;
+	float h = sky_land(p.xz, oct);
+	vec3 n = normalize(vec3(sky_land(p.xz - vec2(e, 0.0), oct) - sky_land(p.xz + vec2(e, 0.0), oct), 2.0 * e,
+		sky_land(p.xz - vec2(0.0, e), oct) - sky_land(p.xz + vec2(0.0, e), oct)));
+	vec3 sun = normalize(vec3(0.38, 0.82, 0.28));
+	float lambert = max(dot(n, sun), 0.0);
+	// Rich meadow green: warmer and lighter where the grass is long and dry,
+	// deep and cool in the lush patches, in big soft drifts across the hill.
+	float patch = sky_fbm(p.xz * vec2(3.0, 4.5) + vec2(11.0, 2.0), 1e4, 4);
+	float dry = sky_fbm(p.xz * vec2(7.0, 10.0) + vec2(3.0, 9.0), 1e4, 3);
+	vec3 lush = vec3(0.12, 0.33, 0.07);
+	vec3 mid = vec3(0.22, 0.45, 0.08);
+	vec3 warm = vec3(0.4, 0.5, 0.14);
+	vec3 albedo = mix(lush, mid, smoothstep(0.3, 0.62, patch));
+	albedo = mix(albedo, warm, smoothstep(0.55, 0.78, dry) * 0.6);
+	if (fine) {
+		// Tufts and clumps, then blades: finer marks the closer the grass.
+		float tuft = sky_fbm(p.xz * vec2(60.0, 90.0), 1e5, 3);
+		albedo *= 0.75 + 0.5 * tuft;
+		float blade = sky_noise(vec2(p.x * 900.0, p.z * 300.0 + p.y * 900.0), 1e6) * 0.6
+			+ sky_noise(vec2(p.x * 2100.0, p.z * 700.0 + p.y * 2100.0) + 5.0, 1e6) * 0.4;
+		albedo *= mix(1.0, 0.78 + 0.44 * blade, smoothstep(2.5, 0.3, t));
+	}
+	// Sand, then wet sand, where the land meets the water.
+	float sand = 1.0 - smoothstep(0.0008, 0.0028, h);
+	albedo = mix(albedo, vec3(0.84, 0.78, 0.62), sand);
+	albedo *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.0008, h));
+	// Shadows of the real clouds overhead, cast along the sunlight.
+	vec2 cp = p.xz + sun.xz / sun.y * (SKY_BASE + SKY_THICK * 0.4 - p.y);
+	float cloud = smoothstep(0.0, 1.0, sky_cloud(cp, ph, 0));
+	float shadow = 1.0 - 0.45 * cloud * day;
+	// Hollows gather less sky.
+	float ao = clamp(0.75 + (h - sky_land(p.xz, 0)) * 14.0, 0.55, 1.0);
+	vec3 sun_col = mix(wall_glow.rgb, vec3(1.0, 0.97, 0.88), 0.5 * day) * mix(0.3, 1.0, day);
+	vec3 sky_col = mix(sky_horizon(), sky_zenith(), 0.5);
+	vec3 col = albedo * (sun_col * lambert * shadow * 1.25 + sky_col * (0.2 + 0.18 * n.y) * ao);
+	// Light through the blades where the slope turns from the sun.
+	col += vec3(0.16, 0.3, 0.04) * pow(max(dot(rd, sun), 0.0), 3.0) * shadow * 0.6 * day * (1.0 - sand);
 	// Wind: soft bands of sheen running over the grass as gusts pass.
-	float gust = 0.5 + 0.5 * wall_wave(ph, 50.0, g.x * 5.0 + g.y * 9.0 + 1.7 * wall_wave(ph, -21.0, g.x * 1.6));
-	col *= 1.0 + 0.07 * gust * gust * (0.4 + 0.6 * lambert);
-	// Clumps and tufts at a few sizes, finer with distance, so the slope
-	// reads as a meadow rather than paint.
-	float mott = sky_fbm(g * vec2(16.0, 30.0) + vec2(3.0, 9.0), 1e5, 3);
-	col *= 0.86 + 0.28 * mott;
-	float tuft = sky_noise(g * vec2(70.0, 140.0), 1e6) * 0.6 + sky_noise(g * vec2(150.0, 320.0) + 5.0, 1e6) * 0.4;
-	col *= 0.9 + 0.2 * tuft * (0.4 + 0.6 * depth);
-	// Blades: fine vertical streaks, shorter with distance.
-	vec2 bp = vec2(uv.x * aspect * 900.0, uv.y * 900.0 / (2.0 + 9.0 * depth));
-	float blades = sky_noise(bp, 1e6) * 0.6 + sky_noise(bp * vec2(2.3, 1.7) + 7.0, 1e6) * 0.4;
-	col *= 0.92 + 0.16 * blades;
-	// Sunlit tips catch the light on the brighter side of each tuft.
-	col += vec3(0.1, 0.12, 0.02) * smoothstep(0.62, 0.9, blades * 0.5 + tuft * 0.5) * lambert * day;
-	// Cloud shadows sliding over the grass.
-	vec2 cs = vec2((uv.x - 0.5) * aspect * 0.7, 0.9 + below * 1.8);
-	float shadow = smoothstep(0.0, 1.0, sky_cloud(cs + vec2(-0.3, -0.2), ph, 0));
-	col *= 1.0 - 0.16 * shadow * day;
-	// Sun through the blades along the crest: a warm, backlit glow.
-	col += vec3(0.32, 0.36, 0.08) * exp(-below * 90.0) * (0.35 + 0.65 * lambert) * day;
-	// Sky haze over the far crest, then the palette's light.
-	col = mix(col, sky_horizon(), 0.2 * exp(-below * 26.0));
-	col *= mix(vec3(0.2, 0.24, 0.36), vec3(1.0), day * day * day);
-	col = mix(col, col * (wall_c.rgb * 1.5 + 0.3), 0.5 * (1.0 - day * day));
-	// Damp, darker grass right at the water.
-	col *= 1.0 - 0.22 * smoothstep(0.8, 1.0, depth);
+	float gust = 0.5 + 0.5 * wall_wave(ph, 50.0, p.x * 9.0 + p.z * 14.0 + 1.7 * wall_wave(ph, -21.0, p.x * 3.0));
+	col *= 1.0 + 0.1 * gust * gust * (1.0 - sand) * day;
+	// Grass seen edge-on glows: the sheen along every crest.
+	float edge = pow(1.0 - max(dot(n, -rd), 0.0), 4.0);
+	col += vec3(0.3, 0.4, 0.14) * edge * 0.35 * (0.4 + 0.6 * shadow) * day * (1.0 - sand);
+	// The palette's light at dusk and night.
+	float dim = 1.0 - day * day;
+	col = mix(col, col * (wall_c.rgb * 1.4 + 0.25), 0.75 * dim) * (1.0 - 0.4 * dim);
+	// Air between here and the eye.
+	col = mix(col, sky_horizon(), 1.0 - exp(-t * 0.16));
 	return col;
 }
 
-vec3 sky_far(vec2 uv, float ph) {
-	float k = clamp((uv.y - sky_far_y(uv.x)) / 0.03, 0.0, 1.0);
-	vec3 land = mix(vec3(0.24, 0.5, 0.42), wall_a.rgb, 0.35) * mix(0.25, 1.0, sky_day());
-	vec3 col = mix(sky_horizon(), land, 0.36 + 0.1 * k);
-	return mix(col, sky_horizon(), smoothstep(SKY_HZ - 0.02, SKY_HZ, uv.y) * 0.3);
+// The lake's surface at a world point: its slope (d/dx, d/dz). A calm lake
+// is mostly fine ripples, in two sheets of noise sliding past each other,
+// over a couple of faint, long swells. Ripples run across the view, so far
+// off they close up into the thin bright lines real water shows. Everything
+// moves whole repeats an hour.
+float sky_ripple_h(vec2 p, float ph) {
+	float k = ph / 6.2831853;
+	return sky_noise(p * vec2(45.0, 110.0) + vec2(k * wall_cycles(8.0) * 512.0, 0.0), 512.0) * 0.6
+		+ sky_noise(p * vec2(90.0, 200.0) - vec2(k * wall_cycles(6.0) * 1024.0, -13.7), 1024.0) * 0.4;
 }
 
-// Everything above the water at a screen point.
-vec3 sky_scene(vec2 uv, float ph) {
-	if (uv.y >= sky_crest_y(uv.x) && uv.y < SKY_SHORE) {
-		return sky_hill(uv, ph);
-	}
-	if (uv.y >= sky_far_y(uv.x)) {
-		return sky_far(uv, ph);
-	}
-	return sky_sky(uv, ph);
-}
-
-// The lake's surface at a world point: slope (d/dx, d/dz) of a few long
-// swells and many small ripples, each a whole number of cycles an hour.
 vec2 sky_waves(vec2 p, float ph, float z) {
 	vec2 sl = vec2(0.0);
-	// direction (x, z), wavenumber, height
-	vec4 wv[6] = {
-		vec4(0.25, 1.0, 22.0, 0.012), vec4(-0.6, 0.8, 37.0, 0.006), vec4(0.85, 0.5, 61.0, 0.0035),
-		vec4(-0.2, 1.0, 97.0, 0.0022), vec4(0.55, -0.83, 151.0, 0.0013), vec4(-0.9, 0.42, 233.0, 0.0008)};
-	float per_hour[6] = {60.0, -75.0, 96.0, -120.0, 150.0, -190.0};
-	for (int i = 0; i < 6; i++) {
+	// Ripples too fine to see at this distance would only shimmer.
+	float fade = exp(-z * 0.35);
+	if (fade > 0.03) {
+		float e = 0.0025;
+		float h0 = sky_ripple_h(p, ph);
+		sl += vec2(sky_ripple_h(p + vec2(e, 0.0), ph) - h0, sky_ripple_h(p + vec2(0.0, e), ph) - h0) / e * 0.00035 * fade;
+	}
+	// direction (x, z), wavenumber, slope
+	vec4 wv[3] = {vec4(0.2, 1.0, 26.0, 0.007), vec4(-0.5, 0.85, 43.0, 0.005), vec4(0.7, 0.6, 71.0, 0.004)};
+	float per_hour[3] = {40.0, -55.0, 70.0};
+	for (int i = 0; i < 3; i++) {
 		vec2 d = normalize(wv[i].xy);
-		float k = wv[i].z;
-		// Ripples too fine to see at this distance would only shimmer.
-		float fade = exp(-z * k * 0.018);
-		if (fade < 0.02) {
-			continue;
-		}
-		float n = max(1.0, floor(abs(per_hour[i]) * speed + 0.5)) * sign(per_hour[i]);
-		float a = dot(d, p) * k + ph * n + float(i) * 1.7;
-		sl += d * k * wv[i].w * cos(a) * fade;
+		float a = dot(d, p) * wv[i].z + ph * wall_cycles(abs(per_hour[i])) * sign(per_hour[i]) + float(i) * 1.7;
+		sl += d * wv[i].w * cos(a) * exp(-z * wv[i].z * 0.01);
 	}
 	return sl;
 }
 
-vec3 sky_lake(vec2 uv, float ph) {
-	float day = sky_day();
-	float dy = max(uv.y - SKY_HZ, 0.0015);
-	// The lake plane, a little below eye level.
-	float z = 0.05 / dy;
-	vec2 p = vec2((uv.x - 0.5) * aspect * 0.9 * z, z);
-	vec2 sl = sky_waves(p, ph, z);
-	vec3 nrm = normalize(vec3(-sl.x, 1.0, -sl.y));
-	// How close the water is: 0 at the far edge of either lake (the
-	// horizon, or the hill's shore), 1 at the bottom of the screen.
-	bool front = uv.y >= SKY_SHORE;
-	float near = front ? clamp((uv.y - SKY_SHORE) / (1.0 - SKY_SHORE), 0.0, 1.0)
-		: clamp((uv.y - SKY_HZ) / (SKY_SHORE - SKY_HZ), 0.0, 1.0) * 0.4;
-	// Reflection: mirror the scene, bent by the wave slopes (more so up
-	// close, where each ripple covers more of the screen).
-	vec2 bend = vec2(nrm.x, -nrm.z) * (0.06 + 0.25 * dy);
-	vec2 m;
-	float hy = sky_hill_y(uv.x + bend.x);
-	if (front && 2.0 * SKY_SHORE - uv.y + bend.y >= hy) {
-		m = vec2(uv.x + bend.x, min(2.0 * SKY_SHORE - uv.y + bend.y, SKY_SHORE - 0.0005));
-	} else {
-		m = vec2(uv.x + bend.x, min(2.0 * SKY_HZ - uv.y + bend.y, SKY_HZ - 0.001));
-		if (m.y >= sky_hill_y(m.x)) {
-			m.y = sky_hill_y(m.x) - 0.001;
-		}
+// Where a ray from the eye ends up: land, sky, or the lake (which mirrors
+// both).
+vec3 sky_ray(vec2 uv, vec3 rd, float ph) {
+	vec3 ro = vec3(0.0, SKY_CAM, 0.0);
+	float tl = rd.y < 0.16 ? sky_land_hit(ro, rd, 14.0, 72) : -1.0;
+	float tw = rd.y < 0.0 ? SKY_CAM / -rd.y : 1e9;
+	if (tl > 0.0 && tl < tw) {
+		return sky_grass(ro + rd * tl, rd, tl, ph, true);
 	}
-	vec3 refl = sky_scene(m, ph);
+	if (rd.y >= 0.0) {
+		return sky_sky(uv, ph);
+	}
+	// The lake.
+	float day = sky_day();
+	vec3 p = ro + rd * tw;
+	vec2 sl = sky_waves(p.xz, ph, p.z);
+	vec3 nrm = normalize(vec3(-sl.x, 1.0, -sl.y));
+	vec3 rr = reflect(rd, nrm);
+	rr.y = max(rr.y, 0.002);
+	vec3 refl;
+	float tr = sky_land_hit(p + vec3(0.0, 0.001, 0.0), rr, 10.0, 48);
+	if (tr > 0.0) {
+		refl = sky_grass(p + rr * tr, rr, tr + tw, ph, false);
+	} else {
+		refl = sky_sky(sky_dir_uv(rr), ph);
+	}
 	// Fresnel: a mirror at a glance far off, clear water underfoot.
-	float cos_v = clamp(dy * 2.4 + nrm.z * 0.6, 0.0, 1.0);
-	float fres = 0.3 + 0.7 * pow(1.0 - cos_v, 2.0);
+	float cos_v = max(dot(-rd, nrm), 0.0);
+	float fres = 0.04 + 0.96 * pow(1.0 - cos_v, 5.0);
+	fres = mix(fres, 1.0, 0.25);
 	// What's under the surface: deep teal far out, turquoise shallows over
-	// pale sand up close, with drifting caustic light on the bottom.
-	vec3 deep = mix(wall_b.rgb, wall_a.rgb, 0.45) * 0.62;
-	vec3 shallow = mix(mix(wall_b.rgb, wall_c.rgb, 0.4), mix(vec3(0.55, 0.88, 0.84), accent.rgb, 0.25), 0.35) * 1.05;
-	vec3 under = mix(deep, shallow, smoothstep(0.1, 1.0, near));
-	vec2 cq = p * 34.0;
+	// pale sand around the shore, with drifting caustic light on the bottom.
+	float depth = clamp(-sky_land(p.xz, 0), 0.0, 0.05);
+	float shallow = 1.0 - smoothstep(0.0, 0.025, depth);
+	vec3 deep_col = mix(wall_b.rgb, wall_a.rgb, 0.45) * 0.55;
+	vec3 shallow_col = mix(mix(wall_b.rgb, wall_c.rgb, 0.4), mix(vec3(0.6, 0.9, 0.84), accent.rgb, 0.2), 0.45) * 1.1;
+	vec3 under = mix(deep_col, shallow_col, shallow);
+	vec2 cq = p.xz * 60.0;
 	float ca = wall_wave(ph, 37.0, cq.x + wall_wave(ph, 23.0, cq.y * 0.8) * 1.2);
 	float cb = wall_wave(ph, -29.0, cq.y * 1.3 + wall_wave(ph, -17.0, cq.x * 0.7) * 1.2);
-	under += shallow * pow(1.0 - abs(ca + cb) * 0.5, 8.0) * 0.18 * smoothstep(0.3, 1.0, near) * day;
+	under += shallow_col * pow(1.0 - abs(ca + cb) * 0.5, 8.0) * 0.25 * shallow * day;
 	under *= mix(0.4, 1.0, day);
-	vec3 col = mix(under, refl * 0.94, clamp(fres, 0.0, 1.0));
-	// Wave faces tilted toward the open sky pick up its blue.
-	float tilt = clamp(length(sl) * 3.0, 0.0, 1.0);
-	col = mix(col, mix(sky_zenith(), sky_horizon(), 0.5), tilt * 0.22 * (1.0 - near * 0.5));
-	// Sun glitter where wave faces catch it, mostly under the sun.
-	vec3 view = normalize(vec3((uv.x - 0.5) * aspect * 0.9, -dy, 1.0));
+	vec3 col = mix(under, refl, clamp(fres, 0.0, 1.0));
+	// Sun glitter on the tiniest facets, under the sun.
 	vec3 sun_v = normalize(vec3(0.42, 0.42, 1.0));
-	float spec = pow(max(dot(reflect(view, nrm), sun_v), 0.0), 380.0);
-	// Only the tiniest facets sparkle, not whole wave faces.
-	spec *= smoothstep(0.62, 0.8, sky_noise(p * vec2(260.0, 520.0) + vec2(ph * 40.0, 0.0), 1e6));
-	col += wall_glow.rgb * spec * 2.2 * mix(0.3, 1.0, day) * (1.0 - smoothstep(0.1, 0.6, near)) * exp(-pow((uv.x - SKY_SUN.x) * 2.2, 2.0));
-	// The hill's shadow and a wet, darker line along the shore.
-	if (front) {
-		float under_hill = step(sky_hill_y(uv.x), SKY_SHORE);
-		col *= 1.0 - 0.16 * exp(-(uv.y - SKY_SHORE) * 140.0) * under_hill;
-		// A thin lap of light where the water touches the grass.
-		float lap = exp(-pow((uv.y - SKY_SHORE - 0.0025 - 0.0012 * wall_wave(ph, 40.0, uv.x * 90.0)) * 1100.0, 2.0));
-		col += sky_horizon() * lap * 0.12 * under_hill;
-	}
+	float spec = pow(max(dot(rr, sun_v), 0.0), 420.0);
+	spec *= smoothstep(0.62, 0.8, sky_noise(p.xz * vec2(260.0, 520.0) + vec2(ph / 6.2831853 * wall_cycles(1.0) * 512.0, 0.0), 512.0));
+	col += wall_glow.rgb * spec * 2.4 * mix(0.3, 1.0, day);
+	// A lap of light where the water meets the sand.
+	float lap = smoothstep(0.004, 0.0, depth) * (0.6 + 0.4 * wall_wave(ph, 40.0, p.x * 80.0 + p.z * 40.0));
+	col += vec3(0.9, 0.97, 1.0) * lap * 0.18 * day;
 	return col;
 }
 
 vec3 wall_sky(vec2 uv, float ph) {
-	float top = sky_crest_y(uv.x);
-	vec3 col;
-	if (uv.y < SKY_HZ || (uv.y >= top && uv.y < SKY_SHORE)) {
-		col = sky_scene(uv, ph);
-		// Antialias the hill's crest against what's behind it.
-		float px = 1.0 / 1440.0;
-		float edge = uv.y - top;
-		if (abs(edge) < px && uv.y < SKY_SHORE) {
-			vec2 o = vec2(uv.x, edge < 0.0 ? top + px : top - px);
-			col = mix(col, sky_scene(o, ph), 0.5 - 0.5 * abs(edge) / px);
-		}
-	} else {
-		col = sky_lake(uv, ph);
-	}
-	return wall_vignette(col, uv);
+	vec3 rd = normalize(vec3((uv.x - 0.5) * aspect * 0.9, SKY_HZ - uv.y, 1.0));
+	return wall_vignette(sky_ray(uv, rd, ph), uv);
 }
