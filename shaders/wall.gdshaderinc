@@ -16,6 +16,8 @@
 //             the music_* globals below)
 //   8 Party   the music wallpaper's party mode: the bars on a lake at dusk
 //             under fireworks (see party.gdshaderinc)
+//   9 Horizon a deep, clean sky with sunlit clouds drifting over a green hill
+//             and a lake that mirrors them (see sky.gdshaderinc)
 //
 // Motion is built from whole cycles per hour. Godot's TIME wraps every hour,
 // and this way the wrap lands exactly where it started, so nothing ever jumps.
@@ -483,12 +485,15 @@ vec3 wall_music(vec2 uv, float ph) {
 }
 
 #include "res://shaders/party.gdshaderinc"
+#include "res://shaders/sky.gdshaderinc"
 
 vec3 wall_style_color(int style, vec2 uv, float ph) {
 	if (style == 7) {
 		return wall_music(uv, ph);
 	} else if (style == 8) {
 		return wall_party(uv, ph);
+	} else if (style == 9) {
+		return wall_sky(uv, ph);
 	} else if (style == 1) {
 		return wall_aurora(uv, ph);
 	} else if (style == 2) {
