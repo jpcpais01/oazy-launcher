@@ -2,7 +2,7 @@ extends Node
 ## Horizon's clouds (wallpaper style 9). They're real volumes, marched in 3D
 ## with light gathered toward the sun, which is too heavy to run for every
 ## screen pixel. So this renders them into a small offscreen texture, a
-## third of the screen each way, and publishes it as the `sky_clouds`
+## half the screen each way, and publishes it as the `sky_clouds`
 ## global sampler that sky.gdshaderinc reads: the wallpaper, its reflection
 ## in the lake and any glass mirroring it all share one cheap lookup.
 ##
@@ -12,19 +12,23 @@ extends Node
 const SHADER := preload("res://shaders/sky_clouds.gdshader")
 const STYLE := 9
 ## Offscreen size as a share of the screen.
-const SCALE := 1.0 / 3.0
+const SCALE := 0.5
 
 var _vp: SubViewport
 var _rect: ColorRect
 var _mat: ShaderMaterial
 var _holds := 0
 var _on := false
+## Frames left to draw whole before blending resumes.
+var _fresh := 2
 
 
 func _ready() -> void:
 	_vp = SubViewport.new()
-	_vp.transparent_bg = true
+	_vp.transparent_bg = false
 	_vp.disable_3d = true
+	# Each frame is blended into the last (see sky_clouds.gdshader).
+	_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_vp.size = Vector2i(16, 9)
 	_rect = ColorRect.new()
@@ -63,11 +67,18 @@ func _refresh() -> void:
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if want else SubViewport.UPDATE_DISABLED
 	set_process(want)
 	if want:
+		_fresh = 2
 		_sync_light()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_sync_light()
+	# Start each run (and each new size) from a whole frame, then let the
+	# frames average: about the last eight count.
+	# Blend by elapsed time, not by frame: a slow frame keeps less of the
+	# old picture, so drifting clouds never leave trails.
+	_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else clampf(delta * 8.5, 0.14, 1.0))
+	_fresh = maxi(_fresh - 1, 0)
 
 
 func _resize() -> void:
@@ -77,6 +88,7 @@ func _resize() -> void:
 	_vp.size = Vector2i(maxi(int(s.x * SCALE), 64), maxi(int(s.y * SCALE), 36))
 	_rect.size = Vector2(_vp.size)
 	_mat.set_shader_parameter("aspect", s.x / s.y)
+	_fresh = 2
 
 
 ## The same light as the wallpaper: the desktop's, once it's up.
