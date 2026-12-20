@@ -74,7 +74,9 @@ func _ready() -> void:
 	RenderingServer.global_shader_parameter_set("sky_clouds", _vp.get_texture())
 	var names := ["sky_ground", "sky_mirror", "sky_depth"]
 	for mode in 3:
-		var b := {"scale": 1.0 if mode == 0 else 0.5}
+		# The mirror is blurred by ripples, so half size does; distances
+		# must be sharp, or cloud shadows go blocky.
+		var b := {"scale": 0.5 if mode == 1 else 1.0}
 		var vp := SubViewport.new()
 		# Alpha carries coverage, so keep it.
 		vp.transparent_bg = true
