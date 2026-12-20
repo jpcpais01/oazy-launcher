@@ -526,7 +526,7 @@ vec3 sky_grass(vec3 p, vec3 rd, float t, vec2 su, bool fine) {
 		// melts into the colour.
 		vec2 b = vec2(p.x, p.z * 0.35 + p.y * 2.5) / (0.0012 + 0.0008 * t);
 		float g = sky_noise(b, 1e6) * 0.6 + sky_noise(b * 2.1 + 3.7, 1e6) * 0.4;
-		albedo *= 1.0 + (g - 0.5) * 0.36 * smoothstep(3.0, 0.4, t);
+		albedo *= 1.0 + (g - 0.5) * 0.16 * smoothstep(3.0, 0.4, t);
 	}
 	// Wet, darker grass right at the water, then a thin line of sand.
 	float wet = 1.0 - smoothstep(0.0, 0.006, h);
@@ -838,7 +838,7 @@ vec4 sky_sway_pass(vec2 frag, vec2 size, float ph) {
 		float hp = SKY_GRASS_H / (own_t * sky_view(uv).z) * size.y;
 		reach = min(reach, int(ceil(hp * 1.6)) + 2);
 	}
-	float spacing = max(1.6, 2.2 * size.y / 1080.0);
+	float spacing = max(1.8, 2.4 * size.y / 1080.0);
 	float day = sky_day();
 	vec3 hc = sky_horizon() * 0.97;
 	vec3 acc = vec3(0.0);
@@ -866,7 +866,7 @@ vec4 sky_sway_pass(vec2 frag, vec2 size, float ph) {
 		// The tallest blade here, in pixels; far off, blades melt into the
 		// meadow's own grain.
 		float hp = SKY_GRASS_H * grow / (t * rd.z) * size.y;
-		float fade = smoothstep(1.2, 3.0, hp);
+		float fade = smoothstep(2.0, 4.5, hp);
 		if (fade <= 0.0 || hp < float(j) - 0.5) {
 			continue;
 		}
@@ -888,32 +888,33 @@ vec4 sky_sway_pass(vec2 frag, vec2 size, float ph) {
 			float h2 = sky_hash(cell + 17.31);
 			float h3 = sky_hash(cell + 41.07);
 			float h4 = sky_hash(cell + 73.9);
-			float tall = hp * (0.42 + 0.58 * h3);
+			float tall = hp * (0.6 + 0.4 * h3);
 			// Bend: the gust lays it over, stiffer blades less, plus its
 			// own resting lean and a flutter at its own pace.
 			float stiff = 0.5 + 0.5 * h4;
 			float flutter = wall_wave(ph, 2200.0 + 2600.0 * h1, h2 * 6.2831853);
-			float bend = (0.08 + 0.62 * gust) * stiff + 0.16 * (h2 - 0.5) + (0.05 + 0.12 * gust) * flutter;
+			float bend = (0.08 + 0.6 * gust) * stiff + 0.1 * (h2 - 0.5) + (0.03 + 0.07 * gust) * flutter;
 			float ht = tall * (1.0 - 0.3 * bend * bend);
 			float s = (ry + h4 - frag.y) / ht;
 			if (s < 0.0 || s > 1.0) {
 				continue;
 			}
 			float cx = (cell.x + 0.1 + 0.8 * h1) * spacing + tall * bend * s * s;
-			float w = max(0.55, tall * 0.13) * (1.0 - 0.8 * s);
+			float w = max(0.7, tall * 0.15) * (1.0 - 0.75 * s);
 			float dx = cx - frag.x;
 			float cov = clamp(min(0.5, dx + w * 0.5) - max(-0.5, dx - w * 0.5), 0.0, 1.0);
 			cov *= clamp((1.0 - s) * ht, 0.0, 1.0) * fade * 0.96;
 			if (cov <= 0.0) {
 				continue;
 			}
-			// Darker low down where blades shade each other, lighter tips
-			// going yellow-green, each blade its own shade; a blade laid
+			// Softly darker low down where blades shade each other, lighter
+			// tips going a touch yellow-green, kept close in tone so the
+			// hill reads as one clean, smooth meadow; a blade laid
 			// over by the wind turns its paler side to the light, so gusts
 			// show as soft bright waves rolling over the hill.
-			vec3 bc = base * mix(0.5, 1.24, pow(s, 0.8)) * (0.8 + 0.4 * h3);
-			bc = mix(bc, bc * vec3(1.16, 1.1, 0.7), smoothstep(0.6, 1.0, s) * (0.2 + 0.25 * h2));
-			bc *= 1.0 + 0.4 * max(bend - 0.15, 0.0) * s * mix(0.4, 1.0, day);
+			vec3 bc = base * mix(0.74, 1.14, pow(s, 0.8)) * (0.94 + 0.12 * h3);
+			bc = mix(bc, bc * vec3(1.16, 1.1, 0.7), smoothstep(0.6, 1.0, s) * (0.1 + 0.1 * h2));
+			bc *= 1.0 + 0.28 * max(bend - 0.15, 0.0) * s * mix(0.4, 1.0, day);
 			acc += mix(bc, hc, hz) * cov * trans;
 			trans *= 1.0 - cov;
 		}
@@ -926,7 +927,7 @@ vec4 sky_sway_pass(vec2 frag, vec2 size, float ph) {
 	if (own_t > 0.0) {
 		float grow = texture(sky_growth, uv).r;
 		float hp = SKY_GRASS_H * grow / (own_t * sky_view(uv).z) * size.y;
-		ground *= mix(1.0, 0.55, smoothstep(1.2, 3.0, hp));
+		ground *= mix(1.0, 0.76, smoothstep(2.0, 4.5, hp));
 	}
 	vec4 o = vec4(acc + ground * trans, 1.0 - trans * (1.0 - own.a));
 	// Shadows of the clouds overhead.
