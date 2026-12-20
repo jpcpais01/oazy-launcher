@@ -383,20 +383,25 @@ vec3 sky_sky(vec2 uv, float ph) {
 // Where it dips under the water it makes the shoreline.
 //
 // The camera never moves, so the land is marched and lit once, not every
-// frame: the SkyClouds autoload bakes it (sky_land.gdshader) into three
-// textures, a few strips a frame whenever the light changes. Each frame
-// then only adds what moves: cloud shadows and gusts over the grass, and
-// the ripples that break up its reflection.
-//   sky_ground  the land as seen, premultiplied, its coverage in alpha
+// frame: the SkyClouds autoload bakes it (sky_land.gdshader) into four
+// textures, a few strips a frame whenever the light changes. What moves is
+// drawn over it offscreen once a cloud frame (the grass swaying in the wind
+// and cloud shadows, into sky_sway), so the wallpaper and glass only read
+// textures, plus the ripples that break up the reflection.
+//   sky_ground  the bare meadow as seen, premultiplied, its coverage in alpha
 //   sky_mirror  the land as the still lake mirrors it, premultiplied (half size)
 //   sky_depth   how far away each is, 16 bits each (rg: land, ba: mirror)
 global uniform sampler2D sky_ground : filter_linear, repeat_disable;
 global uniform sampler2D sky_mirror : filter_linear, repeat_disable;
 global uniform sampler2D sky_depth : filter_nearest, repeat_disable;
+//   sky_growth  how much grass grows on the land seen there (r)
+//   sky_sway    the land as seen with its grass blades swaying, drawn every
+//               cloud frame by the SkyClouds autoload (sky_sway_pass)
+global uniform sampler2D sky_growth : filter_nearest, repeat_disable;
+global uniform sampler2D sky_sway : filter_linear, repeat_disable;
 
-// The grass: how tall it stands, and the spacing of its blades.
-const float SKY_GRASS_H = 0.006;
-const float SKY_BLADE = 0.0034;
+// The grass: how tall its tallest blades stand.
+const float SKY_GRASS_H = 0.0065;
 
 float sky_land_base(vec2 p) {
 	// The big hill, its crest left of centre, a long shoulder easing down
@@ -556,77 +561,9 @@ vec3 sky_haze(vec3 col, float t) {
 	return mix(col, sky_horizon() * 0.97, 1.0 - exp(-t * 0.18));
 }
 
-// Grass blades standing in world xz (in blade cells), seen in a slice at
-// height f (0 root, 1 tallest tip): one blade a cell, rooted at a random
-// spot, tapering and leaning a random way as it rises. Returns how solid
-// the slice is there, and (in y) the blade's own tint.
-vec2 sky_blades(vec2 q, float f) {
-	vec2 base = floor(q - 0.5);
-	float d = 0.0;
-	float tint = 0.5;
-	for (int j = 0; j < 4; j++) {
-		vec2 c = base + vec2(float(j & 1), float(j >> 1));
-		float h1 = sky_hash(c);
-		float h2 = sky_hash(c + 17.31);
-		float h3 = sky_hash(c + 41.07);
-		float tall = 0.55 + 0.45 * h3;
-		if (f > tall) {
-			continue;
-		}
-		float ff = f / tall;
-		float ang = h1 * 6.2831853;
-		vec2 root = c + 0.15 + 0.7 * vec2(h1, h2);
-		vec2 lean = vec2(cos(ang), sin(ang)) * 0.45 * ff * ff;
-		float r = 0.3 * (1.0 - 0.8 * ff);
-		float b = smoothstep(r, r * 0.35, length(q - root - lean));
-		if (b > d) {
-			d = b;
-			tint = h2;
-		}
-	}
-	return vec2(d, tint);
-}
-
-// The turf at a point where the eye's ray meets the top of the grass: a
-// stack of thin slices (shells) through the blades, front to back, each
-// shifted along the ray, so blades stand up with real depth over darker
-// thatch. `c` is the lit grass colour there.
-vec3 sky_turf(vec3 p, vec3 rd, float t, vec3 c) {
-	float e = 0.002;
-	vec3 n = normalize(vec3(sky_land(p.xz - vec2(e, 0.0), 3) - sky_land(p.xz + vec2(e, 0.0), 3), 2.0 * e,
-		sky_land(p.xz - vec2(0.0, e), 3) - sky_land(p.xz + vec2(0.0, e), 3)));
-	float cosv = max(-dot(rd, n), 0.12);
-	float grow = sky_grows(sky_land(p.xz, 4));
-	// From the tips down, how far along the ray each slice lies.
-	float step_t = SKY_GRASS_H / cosv / 9.0;
-	vec3 acc = vec3(0.0);
-	float trans = 1.0;
-	for (int k = 0; k < 10; k++) {
-		float f = float(9 - k) / 9.0;
-		vec3 q = p + rd * (step_t * float(k));
-		vec2 b = sky_blades(q.xz / SKY_BLADE, f / max(grow, 0.05));
-		b.x *= 0.92 * step(0.05, grow);
-		if (b.x > 0.001) {
-			// Darker toward the roots, where the blades shade each other;
-			// each blade a touch lighter or darker, sunlit tips going
-			// yellow-green.
-			float shade = mix(0.55, 1.32, pow(clamp(f, 0.0, 1.0), 0.7)) * (0.84 + 0.32 * b.y);
-			vec3 bc = c * shade;
-			bc = mix(bc, bc * vec3(1.18, 1.1, 0.72), smoothstep(0.55, 1.0, f) * 0.35);
-			acc += bc * b.x * trans;
-			trans *= 1.0 - b.x;
-			if (trans < 0.02) {
-				break;
-			}
-		}
-	}
-	// Thatch and soil between the blades.
-	acc += c * mix(1.0, 0.42, grow) * trans;
-	return acc;
-}
-
-// One texel of a bake. mode 0: the land, four samples a pixel for clean
-// edges and blades. 1: the land as the lake mirrors it. 2: distances.
+// One texel of a bake. mode 0: the bare meadow, four samples a pixel for
+// clean edges (the blades are drawn live on top, see sky_sway_pass). 1: the
+// land as the lake mirrors it. 2: distances. 3: how much grass grows.
 vec4 sky_bake(vec2 uv, int mode, vec2 px) {
 	vec3 ro = vec3(0.0, SKY_CAM, 0.0);
 	if (mode == 0) {
@@ -639,18 +576,11 @@ vec4 sky_bake(vec2 uv, int mode, vec2 px) {
 			if (rd.y > 0.2) {
 				continue;
 			}
-			// Meet the top of the grass, so blades stand along the crest too.
-			float tl = sky_land_hit(ro, rd, 16.0, 110, 4, SKY_GRASS_H);
+			float tl = sky_land_hit(ro, rd, 16.0, 110, 4, 0.0);
 			float tw = rd.y < 0.0 ? SKY_CAM / -rd.y : 1e9;
 			if (tl > 0.0 && tl < tw) {
 				vec3 p = ro + rd * tl;
-				vec3 c = sky_grass(p, rd, tl, u, true);
-				if (tl < 6.0) {
-					// Blades fade into plain meadow far off, where they'd be
-					// finer than a pixel.
-					c = mix(sky_turf(p, rd, tl, c), c, smoothstep(3.0, 6.0, tl));
-				}
-				c = sky_haze(c, tl);
+				vec3 c = sky_haze(sky_grass(p, rd, tl, u, true), tl);
 				// Never let a stray NaN through: it would bake a black dot.
 				if (any(isnan(c)) || any(isinf(c))) {
 					c = sky_horizon() * 0.5;
@@ -691,10 +621,14 @@ vec4 sky_bake(vec2 uv, int mode, vec2 px) {
 	float tl = -1.0;
 	float tm = -1.0;
 	if (rd.y < 0.2) {
-		tl = sky_land_hit(ro, rd, 16.0, 110, 4, SKY_GRASS_H);
+		tl = sky_land_hit(ro, rd, 16.0, 110, 4, 0.0);
 		if (rd.y < 0.0 && tl > SKY_CAM / -rd.y) {
 			tl = -1.0;
 		}
+	}
+	if (mode == 3) {
+		float g = tl > 0.0 ? sky_grows(sky_land((ro + rd * tl).xz, 4)) : 0.0;
+		return vec4(g, 0.0, 0.0, 1.0);
 	}
 	if (rd.y < 0.0) {
 		// How far the mirrored land is, for its cloud shadows.
@@ -709,15 +643,20 @@ vec4 sky_bake(vec2 uv, int mode, vec2 px) {
 	return vec4(sky_enc_t(tl), sky_enc_t(tm));
 }
 
-// The wind over the grass at world point p: -1..1, how far the blades
-// lean. Broad gusts roll across the hill with the breeze, and the blades
-// flutter quicker inside them. Whole repeats an hour, like everything.
-float sky_wind(vec2 p, float ph) {
+// How hard the wind blows over the grass at world point p, 0 (still) to 1
+// (a strong gust). Gusts roll across the hill with the breeze, left to
+// right, as big slow swells with quicker puffs carried inside them, both
+// travelling at the breeze's speed. Whole repeats an hour, like everything.
+float sky_gust(vec2 p, float ph) {
 	float k = ph / 6.2831853;
-	float g = sky_noise(vec2(p.x * 3.0 - k * wall_cycles(8.0) * 64.0, p.y * 4.5 + p.x * 0.8), 64.0);
-	float gust = smoothstep(0.3, 0.8, g);
-	float flutter = wall_wave(ph, 1800.0, p.x * 160.0 + p.y * 90.0 + g * 6.0);
-	return gust * (0.75 + 0.25 * flutter) - 0.15;
+	float swell = sky_noise(vec2(p.x * 2.4 - k * wall_cycles(12.0) * 64.0, p.y * 3.2 + p.x * 0.7), 64.0);
+	float puff = sky_noise(vec2(p.x * 8.0 - k * wall_cycles(24.0) * 128.0, p.y * 10.0 + 5.3), 128.0);
+	return smoothstep(0.32, 0.86, swell * 0.72 + puff * 0.28 + 0.03);
+}
+
+// The same wind as a lean, -0.15..0.85, for the sheen in the reflection.
+float sky_wind(vec2 p, float ph) {
+	return sky_gust(p, ph) - 0.15;
 }
 
 // What moves over the baked land each frame at world point p, distance t:
@@ -866,29 +805,143 @@ vec3 sky_night_sky(vec2 uv, vec3 col, float ph) {
 	return col;
 }
 
+// The land as seen with its grass alive, drawn every cloud frame into
+// `sky_sway` by sky_sway.gdshader (at `size` pixels, `frag` this pixel).
+//
+// The camera never moves, so each screen row of ground is a row of blades
+// fixed in place, a blade every couple of pixels with its own height,
+// stiffness, lean and tint. A blade rises from its row, as tall on screen as
+// it really is at that distance, and bends with the wind there: the gust
+// rolling across the hill lays it over (stiff blades less), and each one
+// flutters at its own pace on top. A pixel looks down the rows below it,
+// nearest first, for blades tall enough to reach it, and lays them over the
+// bare meadow, each one's edges antialiased.
+vec4 sky_sway_pass(vec2 frag, vec2 size, float ph) {
+	vec2 px = 1.0 / size;
+	vec2 uv = frag * px;
+	vec4 own = texture(sky_ground, uv);
+	// The nearest grass is about 0.67 away: no blade is taller than this.
+	int reach = int(min(ceil(SKY_GRASS_H / 0.6 * size.y), 40.0));
+	float own_t = own.a > 0.002 ? sky_dec_t(texture(sky_depth, uv).rg) : -1.0;
+	if (own.a < 0.002) {
+		// Sky or water: only blades on land just below could reach up here.
+		float r = float(reach);
+		float near = 0.0;
+		for (int i = 1; i <= 4; i++) {
+			near = max(near, texture(sky_ground, (frag + vec2(0.0, r * float(i) * 0.25)) * px).a);
+		}
+		if (near < 0.002) {
+			return vec4(0.0);
+		}
+	} else if (own_t > 0.0) {
+		// Rows below are nearer, so their blades stand a little taller.
+		float hp = SKY_GRASS_H / (own_t * sky_view(uv).z) * size.y;
+		reach = min(reach, int(ceil(hp * 1.6)) + 2);
+	}
+	float spacing = max(1.6, 2.2 * size.y / 1080.0);
+	float day = sky_day();
+	vec3 hc = sky_horizon() * 0.97;
+	vec3 acc = vec3(0.0);
+	float trans = 1.0;
+	float y0 = floor(frag.y);
+	float ref_t = own_t;
+	vec2 ref_uv = uv;
+	// Nearest (lowest) rows first: their blades stand in front.
+	for (int j = reach; j >= 0; j--) {
+		float ry = y0 + float(j);
+		vec2 ruv = vec2(frag.x, ry + 0.5) * px;
+		if (ruv.y >= 1.0) {
+			continue;
+		}
+		float t = sky_dec_t(texture(sky_depth, ruv).rg);
+		if (t <= 0.0) {
+			continue;
+		}
+		if (ref_t <= 0.0) {
+			ref_t = t;
+			ref_uv = ruv;
+		}
+		float grow = texture(sky_growth, ruv).r;
+		vec3 rd = sky_view(ruv);
+		// The tallest blade here, in pixels; far off, blades melt into the
+		// meadow's own grain.
+		float hp = SKY_GRASS_H * grow / (t * rd.z) * size.y;
+		float fade = smoothstep(1.2, 3.0, hp);
+		if (fade <= 0.0 || hp < float(j) - 0.5) {
+			continue;
+		}
+		vec3 p = vec3(0.0, SKY_CAM, 0.0) + rd * t;
+		float gust = sky_gust(p.xz, ph);
+		// The meadow colour at the root, without the air in front of it.
+		vec4 g = texture(sky_ground, ruv);
+		float hz = 1.0 - exp(-t * 0.18);
+		vec3 base = max((g.rgb / max(g.a, 0.01) - hc * hz) / max(1.0 - hz, 0.05), vec3(0.0));
+		float ci = floor(frag.x / spacing);
+		// Blades lean right with the breeze, so look further left.
+		int left = int(min(ceil(hp * 0.75 / spacing) + 1.0, 8.0));
+		for (int k = -8; k <= 1; k++) {
+			if (k < -left) {
+				continue;
+			}
+			vec2 cell = vec2(ci + float(k), ry);
+			float h1 = sky_hash(cell);
+			float h2 = sky_hash(cell + 17.31);
+			float h3 = sky_hash(cell + 41.07);
+			float h4 = sky_hash(cell + 73.9);
+			float tall = hp * (0.42 + 0.58 * h3);
+			// Bend: the gust lays it over, stiffer blades less, plus its
+			// own resting lean and a flutter at its own pace.
+			float stiff = 0.5 + 0.5 * h4;
+			float flutter = wall_wave(ph, 2200.0 + 2600.0 * h1, h2 * 6.2831853);
+			float bend = (0.08 + 0.62 * gust) * stiff + 0.16 * (h2 - 0.5) + (0.05 + 0.12 * gust) * flutter;
+			float ht = tall * (1.0 - 0.3 * bend * bend);
+			float s = (ry + h4 - frag.y) / ht;
+			if (s < 0.0 || s > 1.0) {
+				continue;
+			}
+			float cx = (cell.x + 0.1 + 0.8 * h1) * spacing + tall * bend * s * s;
+			float w = max(0.55, tall * 0.13) * (1.0 - 0.8 * s);
+			float dx = cx - frag.x;
+			float cov = clamp(min(0.5, dx + w * 0.5) - max(-0.5, dx - w * 0.5), 0.0, 1.0);
+			cov *= clamp((1.0 - s) * ht, 0.0, 1.0) * fade * 0.96;
+			if (cov <= 0.0) {
+				continue;
+			}
+			// Darker low down where blades shade each other, lighter tips
+			// going yellow-green, each blade its own shade; a blade laid
+			// over by the wind turns its paler side to the light, so gusts
+			// show as soft bright waves rolling over the hill.
+			vec3 bc = base * mix(0.5, 1.24, pow(s, 0.8)) * (0.8 + 0.4 * h3);
+			bc = mix(bc, bc * vec3(1.16, 1.1, 0.7), smoothstep(0.6, 1.0, s) * (0.2 + 0.25 * h2));
+			bc *= 1.0 + 0.4 * max(bend - 0.15, 0.0) * s * mix(0.4, 1.0, day);
+			acc += mix(bc, hc, hz) * cov * trans;
+			trans *= 1.0 - cov;
+		}
+		if (trans < 0.01) {
+			break;
+		}
+	}
+	// The meadow between the blades, darker where they grow thick.
+	vec3 ground = own.rgb;
+	if (own_t > 0.0) {
+		float grow = texture(sky_growth, uv).r;
+		float hp = SKY_GRASS_H * grow / (own_t * sky_view(uv).z) * size.y;
+		ground *= mix(1.0, 0.55, smoothstep(1.2, 3.0, hp));
+	}
+	vec4 o = vec4(acc + ground * trans, 1.0 - trans * (1.0 - own.a));
+	// Shadows of the clouds overhead.
+	if (ref_t > 0.0) {
+		vec3 p = vec3(0.0, SKY_CAM, 0.0) + sky_view(ref_uv) * ref_t;
+		o.rgb *= sky_land_light(p, ref_t, ph, 0.0);
+	}
+	return o;
+}
+
 vec3 wall_sky(vec2 uv, float ph) {
 	vec3 rd = sky_view(uv);
 	vec3 col = rd.y >= 0.0 ? sky_night_sky(uv, sky_sky(uv, ph), ph) : sky_lake(uv, rd, ph);
-	vec4 land = texture(sky_ground, uv);
-	if (land.a > 0.002) {
-		float t = sky_dec_t(texture(sky_depth, uv).rg);
-		vec3 k = vec3(1.0);
-		if (t > 0.0) {
-			vec3 p = vec3(0.0, SKY_CAM, 0.0) + rd * t;
-			float w = sky_wind(p.xz, ph);
-			// The blades lean with the wind: read the baked grass a little
-			// upwind, about as far as their tips sway at that distance.
-			// Not at the edges, so the hill's outline holds still.
-			if (land.a > 0.99) {
-				float du = w * SKY_GRASS_H * 0.45 / (t * aspect * 0.9);
-				vec4 l2 = texture(sky_ground, uv - vec2(du, 0.0));
-				if (l2.a > 0.99) {
-					land = l2;
-				}
-			}
-			k = sky_land_light(p, t, ph, w);
-		}
-		col = col * (1.0 - land.a) + land.rgb * k;
-	}
+	// The land, its grass swaying, drawn offscreen each cloud frame.
+	vec4 land = texture(sky_sway, uv);
+	col = col * (1.0 - land.a) + land.rgb;
 	return wall_vignette(col, uv);
 }
