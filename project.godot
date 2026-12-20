@@ -75,6 +75,16 @@ sky_depth={
 "value": ""
 }
 
+sky_growth={
+"type": "sampler2D",
+"value": ""
+}
+
+sky_sway={
+"type": "sampler2D",
+"value": ""
+}
+
 music_bands0={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)

@@ -7,16 +7,22 @@ extends Node
 ## each way, at most 30 times a second, into the `sky_clouds` global sampler.
 ##
 ## The land never moves (only the light on it does), so it's baked: the
-## hill as seen (`sky_ground`, full size), as the lake mirrors it
-## (`sky_mirror`) and how far away each is (`sky_depth`). A full bake runs
-## once at start and on resize; when the time of day shifts the palette it
-## re-bakes a strip a frame, so it never costs a hitch.
+## bare meadow as seen (`sky_ground`, full size), as the lake mirrors it
+## (`sky_mirror`), how far away each is (`sky_depth`) and where grass grows
+## (`sky_growth`). A full bake runs once at start and on resize; when the
+## time of day shifts the palette it re-bakes a strip a frame, so it never
+## costs a hitch.
+##
+## The grass is alive: with every cloud frame its blades are drawn swaying
+## in the wind over the baked meadow, with the clouds' shadows, into
+## `sky_sway` (full size), so the wallpaper and glass panels only read it.
 ##
 ## It only runs while something shows Horizon: the desktop wallpaper, or a
 ## Horizon preview card in Settings (they call hold/release).
 
 const SHADER := preload("res://shaders/sky_clouds.gdshader")
 const BAKE_SHADER := preload("res://shaders/sky_land.gdshader")
+const SWAY_SHADER := preload("res://shaders/sky_sway.gdshader")
 const STYLE := 9
 ## Offscreen cloud size as a share of the screen, and cloud frames a
 ## second at most; eco effects go smaller and slower.
@@ -32,7 +38,10 @@ const DRIFT := 0.006
 var _vp: SubViewport
 var _rect: ColorRect
 var _mat: ShaderMaterial
-## mode 0 land, 1 mirror, 2 depth: each {vp, rect, mat, scale}.
+var _sway_vp: SubViewport
+var _sway_rect: ColorRect
+var _sway_mat: ShaderMaterial
+## mode 0 land, 1 mirror, 2 depth, 3 growth: each {vp, rect, mat, scale}.
 var _bakes: Array[Dictionary] = []
 var _holds := 0
 var _on := false
@@ -72,8 +81,8 @@ func _ready() -> void:
 	_vp.add_child(_rect)
 	add_child(_vp)
 	RenderingServer.global_shader_parameter_set("sky_clouds", _vp.get_texture())
-	var names := ["sky_ground", "sky_mirror", "sky_depth"]
-	for mode in 3:
+	var names := ["sky_ground", "sky_mirror", "sky_depth", "sky_growth"]
+	for mode in 4:
 		# The mirror is blurred by ripples, so half size does; distances
 		# must be sharp, or cloud shadows go blocky.
 		var b := {"scale": 0.5 if mode == 1 else 1.0}
@@ -99,6 +108,22 @@ func _ready() -> void:
 		b["rect"] = rect
 		b["mat"] = mat
 		_bakes.append(b)
+	# Added after the bakes, so on a frame both run it draws over the new one.
+	_sway_vp = SubViewport.new()
+	_sway_vp.transparent_bg = true
+	_sway_vp.disable_3d = true
+	_sway_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	_sway_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_sway_vp.size = Vector2i(16, 9)
+	_sway_rect = ColorRect.new()
+	_sway_rect.color = Color.WHITE
+	_sway_mat = ShaderMaterial.new()
+	_sway_mat.shader = SWAY_SHADER
+	_sway_mat.set_shader_parameter("wall_style", STYLE)
+	_sway_rect.material = _sway_mat
+	_sway_vp.add_child(_sway_rect)
+	add_child(_sway_vp)
+	RenderingServer.global_shader_parameter_set("sky_sway", _sway_vp.get_texture())
 	get_tree().root.size_changed.connect(_resize)
 	Settings.changed.connect(func(key: String, _v: Variant) -> void:
 		if key in ["wallpaper", "wallpaper_light", "effects"]:
@@ -132,6 +157,7 @@ func _refresh() -> void:
 	set_process(want)
 	if not want:
 		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_sway_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		for b in _bakes:
 			b["vp"].render_target_update_mode = SubViewport.UPDATE_DISABLED
 	else:
@@ -154,6 +180,7 @@ func _process(delta: float) -> void:
 		var a := 0.14 if _since < 0.07 else clampf(_since * 2.5, 0.14, 1.0)
 		_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else a)
 		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_sway_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_fresh = maxi(_fresh - 1, 0)
 		_since = 0.0
 	_bake_step(delta)
@@ -171,7 +198,11 @@ func _bake_step(delta: float) -> void:
 			return
 		_strip = 0
 	var key := _palette()
-	for b in _bakes:
+	for mode in _bakes.size():
+		var b := _bakes[mode]
+		# Where grass grows doesn't change with the light.
+		if mode == 3 and not _full:
+			continue
 		var vp: SubViewport = b["vp"]
 		var rect: ColorRect = b["rect"]
 		var mat: ShaderMaterial = b["mat"]
@@ -226,6 +257,10 @@ func _resize() -> void:
 		var vp: SubViewport = b["vp"]
 		vp.size = Vector2i(maxi(int(s.x * b["scale"]), 64), maxi(int(s.y * b["scale"]), 36))
 		b["mat"].set_shader_parameter("aspect", s.x / s.y)
+	_sway_vp.size = Vector2i(maxi(int(s.x), 64), maxi(int(s.y), 36))
+	_sway_rect.size = Vector2(_sway_vp.size)
+	_sway_mat.set_shader_parameter("target_px", Vector2(_sway_vp.size))
+	_sway_mat.set_shader_parameter("aspect", s.x / s.y)
 	_fresh = 2
 	_full = true
 
@@ -293,7 +328,7 @@ func _eco() -> bool:
 
 ## The same light as the wallpaper: the desktop's, once it's up.
 func _sync_light() -> void:
-	var mats: Array[ShaderMaterial] = [_mat]
+	var mats: Array[ShaderMaterial] = [_mat, _sway_mat]
 	for b in _bakes:
 		mats.append(b["mat"])
 	if not Wallpaper.shared.is_empty():
