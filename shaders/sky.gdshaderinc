@@ -9,6 +9,16 @@
 // across and everything travels whole repeats an hour, so Godot's hourly
 // TIME wrap never shows.
 
+// Horizon's own light, from the SkyClouds autoload: the time-of-day
+// palette blended so in-between hours keep their colour instead of going
+// grey, and how much of each mood is in it (x noon, y golden hour, z night).
+global uniform vec4 hz_base;
+global uniform vec4 hz_a;
+global uniform vec4 hz_b;
+global uniform vec4 hz_c;
+global uniform vec4 hz_glow;
+global uniform vec4 sky_mood;
+
 const float SKY_PER = 64.0;      // noise cells before it repeats sideways
 const float SKY_FREQ = 3.0;      // cloud noise cells per world unit
 const float SKY_HZ = 0.72;       // eye level, as a share of the screen height
@@ -88,7 +98,7 @@ vec2 sky_warp(vec2 w, float ph) {
 float sky_cover(vec2 w, vec2 warp, float ph, int fine) {
 	vec2 q = w * SKY_FREQ + vec2(sky_drift(ph, 1.0), 0.0) + warp;
 	// Fewer clouds right overhead keep the top of the sky clean and deep.
-	float lo = 0.5 + 0.06 * smoothstep(1.3, 0.45, w.y) + 0.03 * smoothstep(3.0, 9.0, w.y);
+	float lo = 0.5 + 0.15 * smoothstep(1.4, 0.5, w.y) + 0.03 * smoothstep(3.0, 9.0, w.y);
 	float n = sky_noise(q, SKY_PER);
 	// The first octave alone rules out most clear sky cheaply.
 	if ((n * 0.5 + 0.32) / 0.875 + (fine > 0 ? 0.08 : 0.0) < lo) {
@@ -113,29 +123,87 @@ float sky_cloud(vec2 w, float ph, int fine) {
 	return sky_cover(w, sky_warp(w, ph), ph, fine);
 }
 
+// How much daylight the palette holds: 1 at noon, ~0 at night.
+float sky_day() {
+	return smoothstep(0.12, 0.72, dot(hz_c.rgb, vec3(0.299, 0.587, 0.114)));
+}
+
+// The three moods the hours blend through: high noon, the golden hours
+// either side, and moonlit night.
+float sky_night() {
+	return sky_mood.z;
+}
+
+float sky_gold() {
+	return sky_mood.y;
+}
+
+float sky_noon() {
+	return sky_mood.x;
+}
+
+// Where the light comes from: the sun high to the right by day, low over
+// the right of the lake at dawn and dusk, the moon by night.
+vec3 sky_light_dir() {
+	vec3 low = normalize(vec3(0.45, 0.1, 0.85));
+	vec3 high = normalize(vec3(0.38, 0.82, 0.28));
+	// The moon sits up between the clock and the cards, where the desktop
+	// leaves it in view.
+	vec3 moon = normalize(vec3(-0.07, 0.5, 0.85));
+	return normalize(mix(mix(low, high, sky_noon()), moon, sky_night()));
+}
+
+vec3 sky_light_col() {
+	vec3 noon = vec3(1.0, 0.975, 0.92);
+	vec3 gold = mix(hz_glow.rgb, vec3(1.0, 0.62, 0.34), 0.5) * 1.12;
+	vec3 moon = vec3(0.6, 0.7, 0.9) * 0.75;
+	return mix(mix(gold, noon, sky_noon()), moon, sky_night());
+}
+
+// The sun's (or moon's) place on screen. By day it sits just above the top
+// right; otherwise where its direction points.
+vec2 sky_sun_uv() {
+	vec3 d = sky_light_dir();
+	vec2 proj = vec2(0.5 + d.x / d.z / (aspect * 0.9), SKY_HZ - d.y / d.z);
+	return mix(proj, SKY_SUN, sky_noon());
+}
+
 vec3 sky_zenith() {
-	return mix(wall_base.rgb, wall_a.rgb, 0.18) * vec3(0.88, 0.96, 1.1);
+	vec3 noon = mix(hz_base.rgb, hz_a.rgb, 0.18) * vec3(0.88, 0.96, 1.1);
+	vec3 gold = mix(hz_a.rgb, hz_base.rgb, 0.3) * vec3(0.95, 0.9, 1.15);
+	vec3 night = mix(hz_base.rgb, hz_a.rgb, 0.42);
+	return mix(mix(gold, noon, sky_noon()), night, sky_night());
 }
 
 vec3 sky_horizon() {
-	return mix(mix(wall_c.rgb, wall_a.rgb, 0.25), wall_glow.rgb, 0.5);
-}
-
-// How much daylight the palette holds: 1 at noon, ~0 at night.
-float sky_day() {
-	return smoothstep(0.12, 0.72, dot(wall_c.rgb, vec3(0.299, 0.587, 0.114)));
+	vec3 noon = mix(mix(hz_c.rgb, hz_a.rgb, 0.25), hz_glow.rgb, 0.5);
+	vec3 gold = mix(mix(hz_c.rgb, vec3(1.0, 0.62, 0.4), 0.45), hz_glow.rgb, 0.35);
+	vec3 night = mix(hz_a.rgb, hz_b.rgb, 0.35) * 1.35 + hz_glow.rgb * 0.06;
+	return mix(mix(gold, noon, sky_noon()), night, sky_night());
 }
 
 vec3 sky_air(vec2 uv) {
 	float e = SKY_HZ - uv.y;
-	vec3 col = mix(sky_horizon(), sky_zenith(), pow(clamp(e / SKY_HZ, 0.0, 1.0), 0.55));
+	float el = clamp(e / SKY_HZ, 0.0, 1.0);
+	vec3 col = mix(sky_horizon(), sky_zenith(), pow(el, 0.55));
+	// In the golden hours a rose band lies between the warm horizon and
+	// the deepening blue above.
+	float gold = sky_gold();
+	if (gold > 0.001) {
+		vec3 rose = mix(hz_c.rgb, vec3(0.86, 0.48, 0.55), 0.35);
+		float band = exp(-pow((el - 0.22) / 0.16, 2.0));
+		col = mix(col, rose, band * 0.55 * gold);
+	}
 	// A pale band right on the horizon, as real air thickens there.
 	col = mix(col, sky_horizon() * 1.04, exp(-max(e, 0.0) * 40.0) * 0.35);
-	// The sun, just above the top right, warms its corner of the sky.
-	vec2 s = (uv - SKY_SUN) * vec2(aspect, 1.0);
+	// The sun (or moon) warms its part of the sky; wider and stronger when
+	// it's low, a soft halo by night.
+	vec2 s = (uv - sky_sun_uv()) * vec2(aspect, 1.0);
 	float sd = length(s);
-	col = mix(col, wall_glow.rgb, exp(-sd * 2.2) * 0.38);
-	col += wall_glow.rgb * exp(-sd * 9.0) * 0.25;
+	vec3 lc = mix(hz_glow.rgb, sky_light_col(), 0.6 * (1.0 - sky_noon()));
+	float night = sky_night();
+	col = mix(col, lc, exp(-sd * mix(2.2, 1.6, gold)) * mix(0.38, 0.6, gold) * (1.0 - 0.75 * night));
+	col += lc * exp(-sd * mix(9.0, 6.0, gold)) * mix(0.25, 0.45, gold) * (1.0 - 0.4 * night);
 	return col;
 }
 
@@ -244,12 +312,14 @@ vec4 sky_cloud_pass(vec2 uv, float ph, float jit) {
 	// Far off the layer is crossed at a slant: cap how far we march.
 	t1 = min(t1, t0 + 2.5);
 	vec2 warp = sky_warp(dir.xz * t0, ph);
-	float day = sky_day();
-	vec3 sun_col = mix(wall_glow.rgb, vec3(1.0, 0.985, 0.95), 0.5 * day) * mix(0.45, 1.0, day);
+	float noon = sky_noon();
+	vec3 sun_col = sky_light_col();
 	vec3 amb = mix(sky_zenith(), sky_horizon(), 0.55);
-	vec3 amb_low = mix(amb * 0.8, vec3(0.6, 0.67, 0.74) * mix(0.2, 1.0, day), 0.6);
-	vec3 amb_top = mix(amb, vec3(0.78, 0.85, 0.95) * mix(0.2, 1.0, day), 0.5);
-	vec3 sun_dir = normalize(vec3(0.3, 0.85, 0.45));
+	// Shade by day is a soft blue-grey; at other hours it takes the sky's
+	// own colour (violet at dusk, deep blue by night).
+	vec3 amb_low = mix(amb * mix(0.7, 0.8, noon), vec3(0.6, 0.67, 0.74), 0.6 * noon);
+	vec3 amb_top = mix(amb * 1.05, vec3(0.78, 0.85, 0.95), 0.5 * noon);
+	vec3 sun_dir = normalize(mix(sky_light_dir(), normalize(vec3(0.3, 0.85, 0.45)), noon));
 	// Forward scattering: rims glow when the sun is behind the cloud.
 	float mu = dot(dir, sun_dir);
 	float g = 0.55;
@@ -317,7 +387,6 @@ global uniform sampler2D sky_ground : filter_linear, repeat_disable;
 global uniform sampler2D sky_mirror : filter_linear, repeat_disable;
 global uniform sampler2D sky_depth : filter_nearest, repeat_disable;
 
-const vec3 SKY_SUN_DIR = vec3(0.38, 0.82, 0.28);
 // The grass: how tall it stands, and the spacing of its blades.
 const float SKY_GRASS_H = 0.006;
 const float SKY_BLADE = 0.0034;
@@ -423,7 +492,7 @@ vec3 sky_grass(vec3 p, vec3 rd, float t, vec2 su, bool fine) {
 	float h = sky_land(p.xz, oct);
 	vec3 n = normalize(vec3(sky_land(p.xz - vec2(e, 0.0), oct) - sky_land(p.xz + vec2(e, 0.0), oct), 2.0 * e,
 		sky_land(p.xz - vec2(0.0, e), oct) - sky_land(p.xz + vec2(0.0, e), oct)));
-	vec3 sun = normalize(SKY_SUN_DIR);
+	vec3 sun = sky_light_dir();
 	// Grass scatters light: a softened, wrapped Lambert.
 	float ndl = dot(n, sun);
 	float lit = clamp((ndl + 0.3) / 1.3, 0.0, 1.0);
@@ -455,18 +524,23 @@ vec3 sky_grass(vec3 p, vec3 rd, float t, vec2 su, bool fine) {
 	// Hollows gather less sky.
 	float ao = clamp(0.7 + (h - sky_land(p.xz, 1)) * 16.0, 0.5, 1.0);
 	ao *= 0.82 + 0.18 * clump;
-	vec3 sun_col = mix(wall_glow.rgb, vec3(1.0, 0.96, 0.86), 0.5 * day) * mix(0.3, 1.0, day);
+	float night = sky_night();
+	float gold = sky_gold();
+	vec3 sun_col = sky_light_col();
 	vec3 sky_col = mix(sky_horizon(), sky_zenith(), 0.6);
-	vec3 col = albedo * (sun_col * lit * 1.7 + sky_col * (0.22 + 0.16 * n.y) * ao);
+	vec3 col = albedo * (sun_col * lit * 1.7 + sky_col * (0.22 + 0.16 * n.y) * ao * mix(1.0, 2.6, night) * (1.0 + 0.3 * gold));
+	// Low sun or moon catches the crests and the slopes turned its way.
+	float rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.0) * max(ndl + 0.2, 0.0);
+	col += albedo * sun_col * rim * (1.2 * gold + 0.8 * night) * (1.0 - sand);
 	// Light through the blades on slopes turned from the sun, and a soft
 	// sheen on grass seen edge-on.
 	float back = pow(clamp(dot(rd, sun) * 0.5 + 0.5, 0.0, 1.0), 4.0);
 	col += vec3(0.2, 0.32, 0.04) * back * 0.35 * day * (1.0 - sand);
 	float edge = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
 	col += vec3(0.32, 0.4, 0.16) * edge * 0.28 * day * (1.0 - sand);
-	// The palette's light at dawn, dusk and night.
-	float dim = 1.0 - day * day;
-	col = mix(col, col * (wall_c.rgb * 1.4 + 0.25), 0.75 * dim) * (1.0 - 0.4 * dim);
+	// By night colours fade toward moonlit blue, as eyes see them.
+	float lum = dot(col, vec3(0.3, 0.59, 0.11));
+	col = mix(col, lum * vec3(0.55, 0.78, 1.05) * 1.25, 0.55 * night);
 	return col;
 }
 
@@ -621,11 +695,11 @@ float sky_wind(vec2 p, float ph) {
 // gusts of wind: leaning grass shows its paler, sunnier side.
 vec3 sky_land_light(vec3 p, float t, float ph, float wind) {
 	float day = sky_day();
-	vec3 sun = normalize(SKY_SUN_DIR);
+	vec3 sun = sky_light_dir();
 	vec2 cp = p.xz + sun.xz / sun.y * (SKY_BASE + SKY_THICK * 0.4 - p.y);
 	float cloud = smoothstep(0.0, 1.0, sky_cloud(cp, ph, 0));
 	float near = exp(-t * 0.18);
-	float k = 1.0 - 0.42 * cloud * day * near;
+	float k = 1.0 - 0.42 * cloud * near * (1.0 - sky_night()) * mix(0.6, 1.0, day);
 	float sheen = max(wind, 0.0) * near * mix(0.35, 1.0, day);
 	return k * mix(vec3(1.0), vec3(1.32, 1.28, 1.02), sheen);
 }
@@ -692,8 +766,8 @@ vec3 sky_lake(vec2 uv, vec3 rd, float ph) {
 	// pale sand around the shore, with drifting caustic light on the bottom.
 	float depth = clamp(-sky_land_base(p.xz), 0.0, 0.05);
 	float shallow = 1.0 - smoothstep(0.0, 0.025, depth);
-	vec3 deep_col = mix(wall_b.rgb, wall_a.rgb, 0.45) * 0.55;
-	vec3 shallow_col = mix(mix(wall_b.rgb, wall_c.rgb, 0.4), mix(vec3(0.6, 0.9, 0.84), accent.rgb, 0.2), 0.45) * 1.1;
+	vec3 deep_col = mix(hz_b.rgb, hz_a.rgb, 0.45) * 0.55;
+	vec3 shallow_col = mix(mix(hz_b.rgb, hz_c.rgb, 0.4), mix(vec3(0.6, 0.9, 0.84), accent.rgb, 0.2), 0.45) * 1.1;
 	vec3 under = mix(deep_col, shallow_col, shallow);
 	vec2 cq = p.xz * 60.0;
 	float ca = wall_wave(ph, 37.0, cq.x + wall_wave(ph, 23.0, cq.y * 0.8) * 1.2);
@@ -702,21 +776,55 @@ vec3 sky_lake(vec2 uv, vec3 rd, float ph) {
 	under *= mix(0.4, 1.0, day);
 	vec3 col = mix(under, refl, clamp(fres, 0.0, 1.0));
 	// Sun glitter on the tiniest facets, under the sun.
-	vec3 sun_v = normalize(vec3(0.42, 0.42, 1.0));
-	float spec = pow(max(dot(rr, sun_v), 0.0), 420.0);
+	vec3 sun_v = normalize(mix(sky_light_dir(), normalize(vec3(0.42, 0.42, 1.0)), sky_noon()));
+	float spec = pow(max(dot(rr, sun_v), 0.0), mix(160.0, 420.0, sky_noon()));
 	if (spec > 0.001) {
 		spec *= smoothstep(0.62, 0.8, sky_noise(p.xz * vec2(260.0, 520.0) + vec2(ph / 6.2831853 * wall_cycles(1.0) * 512.0, 0.0), 512.0));
 	}
-	col += wall_glow.rgb * spec * 2.4 * mix(0.3, 1.0, day);
+	col += mix(hz_glow.rgb, sky_light_col(), 0.5) * spec * mix(1.6, 2.4, day) * (1.0 + 1.5 * sky_gold());
 	// A lap of light where the water meets the shore.
 	float lap = smoothstep(0.004, 0.0, depth) * (0.6 + 0.4 * wall_wave(ph, 40.0, p.x * 80.0 + p.z * 40.0));
 	col += vec3(0.9, 0.97, 1.0) * lap * 0.18 * day;
 	return col;
 }
 
+// By night: stars and the moon, crisp at full resolution, hidden where
+// clouds drift over them.
+vec3 sky_night_sky(vec2 uv, vec3 col, float ph) {
+	float n = sky_night();
+	if (n < 0.01) {
+		return col;
+	}
+	// How clear the sky is here: the cloud pass's colour against bare air.
+	float clear = 1.0 - clamp(length(col - sky_air(uv)) * 7.0, 0.0, 1.0);
+	float above = smoothstep(0.0, 0.1, SKY_HZ - uv.y);
+	vec2 g = uv * vec2(aspect, 1.0) * 240.0;
+	vec2 cell = floor(g);
+	float h = sky_hash(cell + 3.1);
+	if (h > 0.962) {
+		vec2 o = vec2(sky_hash(cell + 7.7), sky_hash(cell + 1.9)) - 0.5;
+		float d = length(fract(g) - 0.5 - o * 0.6);
+		float b = (h - 0.962) / 0.038;
+		b = 0.25 + 0.75 * b * b;
+		float tw = 0.7 + 0.3 * wall_wave(ph, 500.0 + 900.0 * sky_hash(cell + 5.5), h * 40.0);
+		vec3 tint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.92, 0.8), sky_hash(cell + 9.3));
+		col += tint * smoothstep(0.2, 0.0, d) * b * tw * n * clear * above;
+	}
+	// The moon: a soft-edged disc with faint seas, and a halo.
+	vec2 m = (uv - sky_sun_uv()) * vec2(aspect, 1.0);
+	float md = length(m);
+	float r = 0.021;
+	float disc = smoothstep(r, r * 0.88, md);
+	float seas = sky_fbm(m * 120.0 + 4.0, 1e4, 3);
+	vec3 mc = vec3(0.93, 0.95, 1.0) * (0.8 + 0.2 * smoothstep(0.35, 0.65, seas));
+	col = mix(col, mc, disc * n * mix(0.3, 1.0, clear));
+	col += vec3(0.55, 0.65, 0.9) * exp(-md * 30.0) * 0.18 * n * mix(0.5, 1.0, clear);
+	return col;
+}
+
 vec3 wall_sky(vec2 uv, float ph) {
 	vec3 rd = sky_view(uv);
-	vec3 col = rd.y >= 0.0 ? sky_sky(uv, ph) : sky_lake(uv, rd, ph);
+	vec3 col = rd.y >= 0.0 ? sky_night_sky(uv, sky_sky(uv, ph), ph) : sky_lake(uv, rd, ph);
 	vec4 land = texture(sky_ground, uv);
 	if (land.a > 0.002) {
 		float t = sky_dec_t(texture(sky_depth, uv).rg);

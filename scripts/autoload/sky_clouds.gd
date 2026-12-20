@@ -46,6 +46,13 @@ var _full := true
 var _baked := PackedFloat32Array()
 var _check := 0.0
 var _screen := Vector2(1920, 1080)
+var _light_t := 0.0
+## Horizon's own palette (see _horizon_light), as last published.
+var _hz: Array = []
+
+const HZ_NAMES := ["hz_base", "hz_a", "hz_b", "hz_c", "hz_glow"]
+## Each light's mood: noon, golden hour, night.
+const MOODS := {"day": Vector3(1, 0, 0), "dawn": Vector3(0, 1, 0), "dusk": Vector3(0, 1, 0), "night": Vector3(0, 0, 1)}
 
 
 func _ready() -> void:
@@ -127,10 +134,15 @@ func _refresh() -> void:
 			b["vp"].render_target_update_mode = SubViewport.UPDATE_DISABLED
 	else:
 		_sync_light()
+		_horizon_light()
 
 
 func _process(delta: float) -> void:
 	_sync_light()
+	_light_t -= delta
+	if _light_t <= 0.0:
+		_light_t = 1.0
+		_horizon_light()
 	_since += delta
 	var hz := ECO_HZ if _eco() else CLOUD_HZ
 	if _since >= 1.0 / hz - 0.002 or _fresh > 0:
@@ -185,10 +197,8 @@ func _bake_step(delta: float) -> void:
 
 func _palette() -> PackedFloat32Array:
 	var out := PackedFloat32Array()
-	for k in Wallpaper.PARAMS:
-		var c: Variant = _mat.get_shader_parameter(k)
-		if c is Color:
-			out.append_array([c.r, c.g, c.b])
+	for c in _hz:
+		out.append_array([c.r, c.g, c.b])
 	return out
 
 
@@ -216,6 +226,63 @@ func _resize() -> void:
 		b["mat"].set_shader_parameter("aspect", s.x / s.y)
 	_fresh = 2
 	_full = true
+
+
+## Horizon's light for this hour. The shared wallpaper palette blends
+## straight from one light to the next, which goes grey in between (sky blue
+## and sunset orange average to grey). Horizon instead holds each light
+## longer, crosses over in the middle of the gap and keeps the colours as
+## vivid as the lights either side. It also says how much of each mood
+## (noon, golden hour, night) is in the mix, for the shader's sun, moon and
+## stars.
+func _horizon_light() -> void:
+	var light := str(Settings.get_value("wallpaper_light"))
+	var a := light
+	var b := light
+	var k := 0.0
+	if not Wallpaper.PALETTES.has(light):
+		var t := Time.get_time_dict_from_system()
+		var hour := float(t["hour"]) + float(t["minute"]) / 60.0 + float(t["second"]) / 3600.0
+		a = "night"
+		b = "night"
+		for i in Wallpaper.KEYS.size() - 1:
+			var ka: Array = Wallpaper.KEYS[i]
+			var kb: Array = Wallpaper.KEYS[i + 1]
+			if hour >= float(ka[0]) and hour <= float(kb[0]):
+				a = str(ka[1])
+				b = str(kb[1])
+				var span := float(kb[0]) - float(ka[0])
+				k = 0.0 if span <= 0.0 else (hour - float(ka[0])) / span
+				break
+	k = smoothstep(0.2, 0.8, k)
+	var pa: Array = Wallpaper.PALETTES[a]
+	var pb: Array = Wallpaper.PALETTES[b]
+	_hz = []
+	for j in HZ_NAMES.size():
+		var c := vivid_mix(pa[j], pb[j], k)
+		_hz.append(c)
+		RenderingServer.global_shader_parameter_set(HZ_NAMES[j], c)
+	var m: Vector3 = (MOODS[a] as Vector3).lerp(MOODS[b], k)
+	RenderingServer.global_shader_parameter_set("sky_mood", Vector4(m.x, m.y, m.z, 0.0))
+
+
+## Mix two colours without losing their colourfulness on the way.
+static func vivid_mix(a: Color, b: Color, k: float) -> Color:
+	var c := a.lerp(b, k)
+	var la := _lum(a)
+	var lb := _lum(b)
+	var lc := _lum(c)
+	var ca := Vector3(a.r - la, a.g - la, a.b - la).length()
+	var cb := Vector3(b.r - lb, b.g - lb, b.b - lb).length()
+	var d := Vector3(c.r - lc, c.g - lc, c.b - lc)
+	var cur := d.length()
+	if cur > 0.0001:
+		d *= lerpf(ca, cb, k) / cur
+	return Color(clampf(lc + d.x, 0.0, 1.0), clampf(lc + d.y, 0.0, 1.0), clampf(lc + d.z, 0.0, 1.0))
+
+
+static func _lum(c: Color) -> float:
+	return c.r * 0.299 + c.g * 0.587 + c.b * 0.114
 
 
 func _eco() -> bool:
