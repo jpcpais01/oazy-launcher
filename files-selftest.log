@@ -1,0 +1,18 @@
+05:10:43.484 runtime 158.0.4370.61
+05:11:01.975 page ready
+05:11:04.596 listing Holiday photos, Projects, data.json, lagoon.png, notes.txt
+05:11:04.645 saved files-grid.png
+05:11:07.754 loaded images 4
+05:11:07.788 saved files-thumbnails.png
+05:11:10.527 saved files-list.png
+05:11:15.689 rename True, mkdir True, copy True, delete True, view updated True
+05:11:18.316 search True
+05:11:18.353 saved files-search.png
+05:11:19.592 saved files-menu.png
+05:11:22.128 saved files-home.png
+05:11:23.686 saved files-max.png
+05:11:23.694 maximized True, bounds {X=0,Y=0,Width=1024,Height=766} vs work area {X=0,Y=0,Width=1024,Height=766}, top vs strip 0
+05:11:25.242 saved files-restored.png
+05:11:25.245 restored to {X=20,Y=20,Width=984,Height=726} (was {X=20,Y=20,Width=984,Height=726}), top vs strip 0
+05:11:25.245 page=True list=True icons=True ops=True search=True glass=True -> PASS
+05:11:25.410 message loop ended, exiting with 0
