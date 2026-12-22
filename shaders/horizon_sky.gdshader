@@ -1,5 +1,5 @@
 // Horizon's sky: clear air, and by night the stars and the
-// moon. Clouds and mountains are drawn over it (see the SkyClouds autoload).
+// moon. The clouds are drawn over it (see the SkyClouds autoload).
 shader_type canvas_item;
 render_mode blend_disabled;
 

@@ -19,8 +19,8 @@ uniform sampler2D hz_noise : filter_linear_mipmap, repeat_enable;
 
 const float HZ_WRAP = 1024.0;
 const float HZ_K = 0.85;        // screen height at distance 1
-const float HZ_EYE = 0.64;      // eye level, down the screen
-const float HZ_CAM = 10.0;      // eye height above the lake, in metres
+const float HZ_EYE = 0.70;      // eye level, down the screen
+const float HZ_CAM = 3.0;       // eye height above the lake, in metres
 
 // GPUs compute pow(x, y) through log2(x): a negative x gives NaN, which
 // draws black. Every base here is squared by hand or clamped first.
@@ -62,31 +62,22 @@ vec3 hz_air(vec2 uv) {
 	return col;
 }
 
-// Where the lake's edge runs: how far across it is, at distance d ahead. It
-// sweeps in from the right and curls away to the left behind the hill.
-float hz_shore(float d) {
-	return 27.0 * exp(-d / 19.0) - 3.0 * smoothstep(16.0, 50.0, d) - 0.09 * max(d - 60.0, 0.0) + 0.7 * sin(d * 0.19) + 0.35 * sin(d * 0.47 + 1.0);
-}
-
 // The land's height over the lake, in metres; below zero is the lake bed.
-// x is across, d ahead. A beach, then a hill climbing to a round crest on
-// the left.
+// x is across, d ahead. A broad round island across the water: its crest
+// left of centre, a long shoulder easing down to a low point on the right.
 float hz_hill(vec2 p) {
-	float d = p.y;
-	float u = hz_shore(d) - p.x;    // how far inland
-	float v = max(-u, 0.0);
-	u = max(u, 0.0);
-	float h = 19.0 * (1.0 - exp(-u * u / (u + 6.0) / 28.0));
-	float inland = smoothstep(4.0, 22.0, u);
-	h += 4.5 * exp(-hz_sq((p.x + 44.0) / 30.0) - hz_sq((d - 60.0) / 24.0));
-	h -= 1.7 * exp(-hz_sq(d / 11.0));
-	// Never so high underfoot that it would hide the view.
-	float cap = 7.6 + 0.215 * d;
-	h = min(h, cap) - 0.5 * exp(-hz_sq((h - cap) / 1.6));
-	h += 0.3 * sin(p.x * 0.21 + d * 0.13 + 1.0) * sin(d * 0.17 - p.x * 0.06) * smoothstep(4.0, 16.0, d) * inland;
-	// Past the crest it falls to the water.
-	h -= 15.0 * hz_sq(max(d - 68.0, 0.0) / 40.0);
-	return h - min(0.09 * v + 0.006 * v * v, 12.0);
+	vec2 q = p - vec2(-7.0, 67.0);
+	q.x /= q.x > 0.0 ? 45.0 : 62.0;
+	q.y /= 25.5 - 5.0 * smoothstep(0.1, 1.0, q.x);
+	float r = dot(q, q);
+	float h = 9.6 * exp(-2.1 * r) - 1.15;
+	h += 1.5 * exp(-hz_sq((p.x - 17.0) / 15.0) - hz_sq((p.y - 62.0) / 12.0));
+	float up = smoothstep(0.0, 3.0, h);
+	h += up * (0.24 * sin(p.x * 0.17 + p.y * 0.11 + 1.0) * sin(p.y * 0.19 - p.x * 0.05) + 0.22 * sin(p.x * 0.37 - p.y * 0.23));
+	// The shore wanders a little.
+	h += 0.16 * (sin(p.x * 0.31) + 0.6 * sin(p.x * 0.73 + 2.0)) * (1.0 - up);
+	// Off the beach the bed falls away, then rises in bars of pale sand.
+	return h - 2.9 * smoothstep(1.02, 2.6, r) + 1.5 * smoothstep(1.2, 2.2, r) * sin(p.x * 0.13 + p.y * 0.21) * sin(p.y * 0.16 - p.x * 0.07 + 0.8);
 }
 
 vec3 hz_hill_normal(vec2 p) {
@@ -143,7 +134,7 @@ vec3 hz_sand(vec2 p, float h) {
 
 // How well grass grows at height h: none on the beach.
 float hz_grows(vec2 p, float h) {
-	return smoothstep(0.45, 1.1, h + (textureLod(hz_noise, p / 9.0, 0.0).r - 0.5) * 1.3);
+	return smoothstep(0.22, 0.6, h + (textureLod(hz_noise, p / 17.0, 0.0).r - 0.5) * 0.7);
 }
 
 vec3 hz_haze(vec3 col, float dist) {

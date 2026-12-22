@@ -11,9 +11,10 @@
 // nothing to blur away.
 //
 // The three bands Horizon uses (a minute or two each, 9 GB of memory):
-//   ./field 15 15 34 95 1100 far.raw
-//   ./field 25 6.5 15 34 1100 middle.raw
-//   ./field 23 3.2 6.5 8 1100 near.raw
+//   ./field 63 29 66 300 1100 far.raw
+//   ./field 53 13 29 70 1100 middle.raw
+//   ./field 43 6.5 13 20 1100 near.raw
+// Lengths are in units of about half a kilometre, so the puffs stay small.
 //
 //   g++ -O3 -march=native -fopenmp field.cpp -o field
 //   ./field <seed> <near km> <far km> <clouds> <px per screen height> <out.raw>
@@ -61,7 +62,7 @@ int main(int argc, char** argv) {
 	const float z0 = atof(argv[2]), z1 = atof(argv[3]); const int count = atoi(argv[4]), PX = atoi(argv[5]);
 	const float K = .85f, SPAN = 3.2f;           // screen height at distance 1; band width in screens
 	const float zr = sqrtf(z0 * z1);              // the distance its scale is true at
-	const float base = 1.0f, thick = 1.55f;
+	const float base = 1.9f, thick = 1.55f;
 	const float vox = zr * K / PX;                // one pixel, in km
 	const int W = int(SPAN * PX) / 8 * 8, NY = int(thick / vox) + 1;
 	const float period = W * vox;
@@ -73,15 +74,15 @@ int main(int argc, char** argv) {
 	const float f2 = p2 / period, f3 = p3 / period, f4 = p4 / period, f5 = p5 / period, f6 = p6 / period;
 	const bool fine = f6 * vox < .4f, mid = f5 * vox < .4f;
 	// The clouds: scattered evenly but not regularly, big ones and small.
-	struct S { float x, y, z, r, soft; };
+	struct S { float x, y, z, r, soft, base; };
 	vector<S> all;
 	mt19937 rng(SEED * 7919 + 13);
 	auto U = [&](float a, float b) { return a + (b - a) * float(rng() >> 8) / 16777216.f; };
 	for (int n = 0; n < count; n++) {
 		bool shred = n % 5 >= 3;                  // torn scraps between the big ones
-		float size = shred ? U(.28f, .55f) : n % 5 == 0 ? U(1.7f, 2.1f) : U(.8f, 1.35f);
+		float size = shred ? U(.25f, .6f) : n % 5 == 0 ? U(1.7f, 2.1f) : U(.8f, 1.35f);
 		float cx = (n * .618034f - floorf(n * .618034f) + U(-.03f, .03f)) * period;
-		float cz = z0 + (z1 - z0) * U(.16f, .84f), lean = U(-.25f, .25f), soft = shred ? U(.7f, 1) : U(0, .35f);
+		float cz = z0 + (z1 - z0) * U(.16f, .84f), lean = U(-.25f, .25f), soft = shred ? U(.35f, .8f) : U(0, .3f), lift = U(0, .2f);
 		vector<S> level;
 		int n0 = shred ? 7 : 22; float hx[4], hw[4], hh[4];
 		for (int k = 0; k < 4; k++) { hx[k] = U(-.75f, .75f); hw[k] = U(.10f, .24f); hh[k] = k == 0 ? 1.f : U(.35f, .85f); }
@@ -91,12 +92,12 @@ int main(int argc, char** argv) {
 			for (int k = 0; k < 4; k++) env = max(env, hh[k] * expf(-(u - hx[k]) * (u - hx[k]) / (2 * hw[k] * hw[k])));
 			env *= 1 - .5f * u * u * u * u;
 			float r = size * (.07f + .16f * env) * U(.75f, 1.2f);
-			S c = {cx + u * size * 1.0f, r * U(.1f, .55f), cz + (u * lean + U(-.24f, .24f)) * size, r, soft};
+			S c = {cx + u * size * 1.0f, lift + r * U(.3f, .8f), cz + (u * lean + U(-.24f, .24f)) * size, r, soft, lift};
 			level.push_back(c);
 			int st = shred ? 0 : int(env * 3.1f + U(-.5f, .5f));
 			for (int k = 0; k < st; k++) {
 				float r2 = r * U(.68f, 1.f);
-				c = {c.x + size * U(-.06f, .09f), c.y + r * U(.55f, .85f), c.z + size * U(-.09f, .09f), r2, soft}; r = r2; level.push_back(c);
+				c = {c.x + size * U(-.06f, .09f), c.y + r * U(.55f, .85f), c.z + size * U(-.09f, .09f), r2, soft, lift}; r = r2; level.push_back(c);
 			}
 		}
 		all.insert(all.end(), level.begin(), level.end());
@@ -105,7 +106,7 @@ int main(int argc, char** argv) {
 			for (auto& q : level) for (int k = 0; k < (lv ? 9 : 15); k++) {
 				float cy = U(-.2f, 1), a = U(0, 6.2832f), sy = sqrtf(1 - cy * cy), r = q.r * U(.24f, .52f);
 				if (r < .012f) continue;
-				next.push_back({q.x + cosf(a) * sy * q.r * .9f, q.y + cy * q.r * .9f, q.z + sinf(a) * sy * q.r * .9f, r, soft});
+				next.push_back({q.x + cosf(a) * sy * q.r * .9f, q.y + cy * q.r * .9f, q.z + sinf(a) * sy * q.r * .9f, r, soft, q.base});
 			}
 			all.insert(all.end(), next.begin(), next.end()); level = next;
 		}
@@ -131,9 +132,9 @@ int main(int argc, char** argv) {
 				float x = (i + .5f) * vox, y = (j + .5f) * vox, z = z0 + (k + .5f) * vz;
 				float n1 = grad(x * f2, y * f2, z * f2, p2), n2 = grad(x * f2, y * f2 + 9, z * f2 + 4, p2);
 				float wx = x + .07f * n1, wy = y + .05f * n2, wz = z + .07f * n2;
-				float f = -.14f, soft = .3f;
-				for (auto& q : row) { float dx = wx - q.x, dy = wy - q.y, dz = wz - q.z, dd = dx * dx + dy * dy + dz * dz, l = q.r - f; if (l > 0 && dd < l * l) { f = q.r - sqrtf(dd); soft = q.soft; } }
-				float up = ss(.02f, .42f, y) * (1 - soft);
+				float f = -.14f, soft = .3f, under = 0;
+				for (auto& q : row) { float dx = wx - q.x, dy = wy - q.y, dz = wz - q.z, dd = dx * dx + dy * dy + dz * dz, l = q.r - f; if (l > 0 && dd < l * l) { f = q.r - sqrtf(dd); soft = q.soft; under = q.base; } }
+				float up = ss(.02f, .42f, y - under) * (1 - soft);
 				float n3 = grad(x * f3, y * f3 * 1.7f, z * f3, p3), n4 = grad(x * f4, y * f4 * 1.5f, z * f4, p4);
 				if (f < .14f) {
 					float e = (cell(wx * f3, wy * f3, wz * f3, p3) - .6f) * .075f + (cell(wx * f4, wy * f4, wz * f4, p4) - .6f) * .045f;
@@ -143,7 +144,8 @@ int main(int argc, char** argv) {
 					// Crisp billowing crowns above, torn and misty below.
 					f += e * (.35f + .65f * up) + w * (1.15f - .85f * up);
 				}
-				f = min(f, (y - .035f + n1 * .05f + n3 * .035f + n4 * .02f) * .8f);
+				// Flat underneath, though never ruled with a line.
+				f = min(f, (y - under - .035f + n1 * .09f + n3 * .05f + n4 * .02f) * .7f);
 				if (f <= 0) continue;
 				float t = f / (.05f + .16f * (1 - up));
 				float a = .07f * ss(0, .25f, t) + .93f * ss(.05f, 1.f, t) * (1 - .55f * soft);
@@ -187,7 +189,7 @@ int main(int argc, char** argv) {
 	}
 	fprintf(stderr, "swept\n");
 	// The band's window on the screen: from its farthest base to its tops.
-	const float e0 = base / z1 * .93f, e1 = min((base + thick) / z0, .64f * K);
+	const float e0 = base / z1 * .93f, e1 = min((base + thick) / z0, .70f * K);
 	const int H = int((e1 - e0) / K * PX);
 	vector<float> out(size_t(W) * H * 4);
 	#pragma omp parallel for schedule(dynamic, 2)

@@ -23,18 +23,18 @@ void vertex() {
 	float h2 = hash(id, 2.0);
 	float h3 = hash(id, 3.0);
 	float h4 = hash(id, 4.0);
-	// Evenly spread over the screen's width, thinning with distance.
+	// Evenly spread over the screen's width, from the near shore to just
+	// past the crest.
 	float u = (id + h1) / blades;
-	float d = 3.6 * pow(24.0, pow(u, 0.86));
-	// Only as far right as there's land to stand on.
-	float edge = hz_aspect * HZ_K * 0.5 + 0.08;
-	vec2 g = vec2(mix(-edge, min(edge, hz_shore(d) / d), h2) * d, d);
+	float d = 40.0 + 32.0 * pow(u, 1.15);
+	float edge = hz_aspect * HZ_K * 0.5 + 0.03;
+	vec2 g = vec2(mix(-edge, min(edge, 39.0 / d), h2) * d, d);
 	vec3 n = hz_hill_normal(g);
 	vec3 root = vec3(g.x, hz_hill(g), -d);
 
 	float s = UV.y;                 // 0 root, 1 tip
-	float clump = textureLod(hz_noise, g / 5.5, 0.0).g;
-	float tall = mix(0.17, 0.34, h3 * h3) * mix(0.75, 1.3, clump) * smoothstep(0.1, 0.9, hz_grows(g, root.y));
+	float clump = textureLod(hz_noise, g / 13.0, 0.0).g;
+	float tall = mix(0.42, 0.85, h3 * h3) * mix(0.75, 1.3, clump) * smoothstep(0.1, 0.9, hz_grows(g, root.y));
 	float gust = hz_gust(g);
 	// Rests with its own lean; a gust lays it over, stiff blades less, and
 	// it quivers at its own pace, harder the harder it blows.
@@ -53,7 +53,7 @@ void vertex() {
 	pos.xz += vec2(along.x, -along.y) * tall * s * s;
 	pos.y += tall * s * (1.0 - 0.45 * reach * reach * s);
 	// Never thinner than most of a pixel, so far blades don't sparkle.
-	float w = max(0.0105 * mix(0.8, 1.25, h1), px * d * 1.1) * (1.0 - s * s * 0.92) * step(0.001, tall);
+	float w = max(0.03 * mix(0.8, 1.25, h1), px * d * 1.1) * (1.0 - s * s * 0.92) * step(0.001, tall);
 	float face = (h4 - 0.5) * 1.6;
 	pos += vec3(cos(face), 0.0, sin(face)) * (UV.x - 0.5) * w;
 	VERTEX = (VIEW_MATRIX * vec4(pos, 1.0)).xyz;
@@ -63,7 +63,7 @@ void vertex() {
 	vec3 view = normalize(pos - vec3(0.0, HZ_CAM, 0.0));
 	vec3 col = hz_meadow(g) * mix(0.9, 1.12, h3);
 	col = mix(col, col * vec3(1.35, 1.12, 0.8), s * s * (0.25 + 0.35 * h2));
-	float near = 1.0 - smoothstep(12.0, 70.0, d);
+	float near = 1.0 - smoothstep(38.0, 85.0, d);
 	float open = mix(mix(0.8, 0.42, near), 1.04, smoothstep(0.0, 0.9, s));
 	vec3 nn = normalize(n + vec3(along.x, 0.0, -along.y) * 0.22 * s);
 	vec3 lit = hz_grass_light(col, nn, view, hz_cloud_shade(g), open);

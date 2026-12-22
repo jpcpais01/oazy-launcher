@@ -2,13 +2,13 @@ extends Node
 ## Horizon (wallpaper style 9), drawn offscreen so the wallpaper itself, and
 ## every glass panel that mirrors it, only read one finished picture.
 ##
-## Two passes. The sky: clear air, cirrus, stars, the mountains across the
-## water, and three bands of drifting cumulus. Clouds and mountains were
-## grown and lit offline (tools/horizon), each keeping noon sun, low sun
-## and sky light apart, so they're tinted live for any hour yet cost one
-## texture read. Then a small 3D scene in front of it: the lake mirroring
-## that sky, the hill, and its meadow of real grass blades bending in the
-## wind, all placed and moved by the vertex shader.
+## First the sky: clear air, stars, and three bands of drifting clouds. They
+## were grown and lit offline (tools/horizon), each keeping noon sun, low
+## sun and sky light apart, so they're tinted live for any hour yet cost one
+## texture read. Then a small 3D scene in front of it: a round green island
+## with a meadow of real grass blades bending in the wind, and the lake
+## around it, whose waves mirror both. The island's reflection is its own
+## small picture, taken by a second camera from under the water.
 ##
 ## It's only built once something shows Horizon, and only runs while it does:
 ## the desktop wallpaper, or a Horizon preview card in Settings (they call
@@ -21,21 +21,34 @@ const FULL_HZ := 60.0
 const ECO_HZ := 24.0
 const BLADES := 170000
 const ECO_BLADES := 70000
-const FLOWERS := 520
+## The grass in the reflection, which the waves blur anyway.
+const MIRROR_BLADES := 36000
 ## Seconds before the shaders' clock wraps (HZ_WRAP in the shaders).
 const WRAP := 1024.0
 ## The camera, as in shaders/horizon.gdshaderinc.
 const K := 0.85
-const EYE := 0.64
-const CAM := 10.0
+const EYE := 0.70
+const CAM := 3.0
+
+## The mirror's window, as in shaders/horizon_lake.gdshader: the lowest view
+## slope it holds, and how many.
+const MIRROR_LOW := -0.02
+const MIRROR_TALL := 0.32
+## What each camera sees: the island and its lawn, the mirror's thinner
+## lawn, and the lake and sky.
+const LAND := 1
+const MIRRORED := 2
+const SCENE := 4
+
+const ISLAND := AABB(Vector3(-200, -20, -110), Vector3(400, 60, 90))
 
 ## The clouds: bands of sky, farthest first. How far away each is (km), how
 ## high over the horizon its picture starts and ends (view slopes, printed by
 ## tools/horizon/pack.py), and where along it the view starts.
 const CLOUDS := [
-	[22.6, 0.0289, 0.1328, 0.10],
-	[9.9, 0.0713, 0.2956, 0.55],
-	[4.6, 0.1570, 0.5440, 0.62],
+	[22.6, 0.0291, 0.0988, 0.02],
+	[9.9, 0.0702, 0.2150, 0.32],
+	[4.8, 0.1584, 0.4015, 0.12],
 ]
 ## A band's width in screen heights, and the breeze in km a second (brisk,
 ## so the sky is seen to move).
@@ -44,15 +57,15 @@ const BREEZE := 0.009
 
 ## Each hour's light. Sky colours as seen; sun and sky light are strengths.
 const LIGHTS := {
-	"day": {"zenith": Color("155fb8"), "mid": Color("4a9ce2"), "low": Color("c2e2f6"),
+	"day": {"zenith": Color("165bb0"), "mid": Color("519cdd"), "low": Color("bcdff2"),
 		"sun": Vector3(1.42, 1.33, 1.16), "amb": Vector3(0.36, 0.50, 0.70), "mood": Vector3(1, 0, 0),
-		"dir": Vector3(0.42, 0.78, 0.46), "uv": Vector2(1.04, -0.12)},
+		"dir": Vector3(0.42, 0.78, 0.46), "uv": Vector2(0.86, -0.07)},
 	"dawn": {"zenith": Color("4c7dbd"), "mid": Color("b9b4d0"), "low": Color("ffd9b0"),
 		"sun": Vector3(1.75, 1.12, 0.66), "amb": Vector3(0.36, 0.37, 0.50), "mood": Vector3(0, 1, 0),
-		"dir": Vector3(0.80, 0.34, -0.34), "uv": Vector2(0.915, 0.55)},
+		"dir": Vector3(0.80, 0.34, -0.34), "uv": Vector2(0.87, 0.615)},
 	"dusk": {"zenith": Color("333f80"), "mid": Color("b56f94"), "low": Color("ffb173"),
 		"sun": Vector3(1.80, 0.88, 0.42), "amb": Vector3(0.30, 0.27, 0.44), "mood": Vector3(0, 1, 0),
-		"dir": Vector3(0.80, 0.30, -0.34), "uv": Vector2(0.915, 0.556)},
+		"dir": Vector3(0.80, 0.30, -0.34), "uv": Vector2(0.87, 0.625)},
 	"night": {"zenith": Color("050b20"), "mid": Color("122650"), "low": Color("35568a"),
 		"sun": Vector3(0.20, 0.27, 0.42), "amb": Vector3(0.045, 0.075, 0.155), "mood": Vector3(0, 0, 1),
 		"dir": Vector3(0.30, 0.62, -0.5), "uv": Vector2(0.44, 0.17)},
@@ -60,12 +73,15 @@ const LIGHTS := {
 
 var _sky_vp: SubViewport
 var _air: ColorRect
-var _range: TextureRect
 var _clouds: Array[ColorRect] = []
 var _vp: SubViewport
 var _camera: Camera3D
 var _back: MeshInstance3D
+var _mirror_vp: SubViewport
+var _mirror_camera: Camera3D
 var _grass: MultiMeshInstance3D
+var _mirror_grass: MultiMeshInstance3D
+var _lake: MeshInstance3D
 ## Every material in the scene: they all share the hour's light.
 var _mats: Array[ShaderMaterial] = []
 var _holds := 0
@@ -128,6 +144,7 @@ func _process(delta: float) -> void:
 		m.set_shader_parameter("hz_t", _clock)
 	_place_clouds()
 	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_mirror_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
@@ -161,23 +178,15 @@ func _build() -> void:
 		t.material = m
 		_sky_vp.add_child(t)
 		_clouds.append(t)
-	_range = TextureRect.new()
-	_range.texture = load(DIR + "range_colour.png")
-	_range.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	_range.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	var rm := _material("horizon_range")
-	rm.set_shader_parameter("light_tex", load(DIR + "range_light.png"))
-	_range.material = rm
-	_sky_vp.add_child(_range)
-
 	_vp = SubViewport.new()
-	_vp.own_world_3d = true
+	_vp.world_3d = World3D.new()
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_vp)
 	_camera = Camera3D.new()
 	_camera.position = Vector3(0, CAM, 0)
 	# Off-centre, not tilted, so eye level sits low and verticals stay true.
 	_camera.set_frustum(K, Vector2(0.0, (EYE - 0.5) * K), 1.0, 12000.0)
+	_camera.cull_mask = LAND | SCENE
 	_camera.environment = Environment.new()
 	_camera.environment.background_mode = Environment.BG_COLOR
 	_vp.add_child(_camera)
@@ -186,41 +195,57 @@ func _build() -> void:
 	_back = MeshInstance3D.new()
 	_back.mesh = QuadMesh.new()
 	_back.position = Vector3(0, CAM, -11000)
-	_solid(_back, "horizon_back")
-	var lake := MeshInstance3D.new()
-	lake.mesh = _grid(1, 1, Rect2(-14000, -10500, 28000, 10490))
-	_solid(lake, "horizon_lake")
-	for m: ShaderMaterial in [_back.material_override, lake.material_override]:
+	_solid(_back, "horizon_back", SCENE)
+
+	_mirror_vp = SubViewport.new()
+	_mirror_vp.transparent_bg = true
+	_mirror_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_mirror_vp.world_3d = _vp.world_3d
+	# Added before the scene, so it's ready for the lake the same frame.
+	add_child(_mirror_vp)
+	move_child(_mirror_vp, _vp.get_index())
+	_mirror_camera = Camera3D.new()
+	_mirror_camera.position = Vector3(0, -CAM, 0)
+	_mirror_camera.set_frustum(MIRROR_TALL, Vector2(0.0, MIRROR_LOW + MIRROR_TALL * 0.5), 1.0, 400.0)
+	_mirror_camera.cull_mask = LAND | MIRRORED
+	_mirror_vp.add_child(_mirror_camera)
+	_mirror_camera.current = true
+
+	_lake = MeshInstance3D.new()
+	_lake.mesh = _grid(150, 260, Rect2(0, 0, 1, 1))
+	_lake.custom_aabb = AABB(Vector3(-9000, -10, -9000), Vector3(18000, 20, 9010))
+	_solid(_lake, "horizon_lake", SCENE)
+	_lake.material_override.set_shader_parameter("mirror_tex", _mirror_vp.get_texture())
+	for m: ShaderMaterial in [_back.material_override, _lake.material_override]:
 		m.set_shader_parameter("sky_tex", _sky_vp.get_texture())
 	var hill := MeshInstance3D.new()
-	hill.mesh = _grid(140, 190, Rect2(0, 0, 1, 1))
-	hill.custom_aabb = AABB(Vector3(-300, -80, -200), Vector3(600, 160, 220))
-	_solid(hill, "horizon_hill")
-
-	_grass = MultiMeshInstance3D.new()
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = _blade()
-	mm.instance_count = BLADES
-	_grass.multimesh = mm
-	_grass.custom_aabb = hill.custom_aabb
-	_solid(_grass, "horizon_grass")
-	var flowers := MultiMeshInstance3D.new()
-	var fm := MultiMesh.new()
-	fm.transform_format = MultiMesh.TRANSFORM_3D
-	fm.mesh = _grid(1, 1, Rect2(0, 0, 1, 1))
-	fm.instance_count = FLOWERS
-	flowers.multimesh = fm
-	flowers.custom_aabb = hill.custom_aabb
-	_solid(flowers, "horizon_flower")
+	hill.mesh = _grid(190, 120, Rect2(0, 0, 1, 1))
+	hill.custom_aabb = ISLAND
+	_solid(hill, "horizon_hill", LAND)
+	_grass = _lawn(BLADES, SCENE)
+	_mirror_grass = _lawn(MIRROR_BLADES, MIRRORED)
 	RenderingServer.global_shader_parameter_set("sky_frame", _vp.get_texture())
 	_resize()
 
 
-func _solid(node: GeometryInstance3D, shader: String) -> void:
+func _solid(node: GeometryInstance3D, shader: String, layer: int) -> void:
+	node.layers = layer
 	node.material_override = _material(shader)
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_vp.add_child(node)
+
+
+func _lawn(count: int, layer: int) -> MultiMeshInstance3D:
+	var lawn := MultiMeshInstance3D.new()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _blade()
+	mm.instance_count = count
+	lawn.multimesh = mm
+	lawn.custom_aabb = ISLAND
+	_solid(lawn, "horizon_grass", layer)
+	lawn.material_override.set_shader_parameter("blades", float(count))
+	return lawn
 
 
 ## A flat sheet of w by h cells over `area` (x, z), its place in it as UV.
@@ -284,16 +309,17 @@ func _resize() -> void:
 	_vp.msaa_3d = Viewport.MSAA_2X if _eco() else Viewport.MSAA_4X
 	_sky_vp.size = Vector2i(s)
 	_air.size = s
-	# The mountains' strip is 3456x320, drawn for a screen 1440 tall.
-	var u := s.y / 1440.0
-	_range.size = Vector2(3456, 320) * u
-	_range.position = Vector2((s.x - _range.size.x) * 0.5, s.y * (EYE + 0.0015) - _range.size.y)
 	(_back.mesh as QuadMesh).size = Vector2(aspect, 1.0) * K * 11000.0 * 2.0
 	var blades := ECO_BLADES if _eco() else BLADES
 	# Wider screens see more hill.
 	_grass.multimesh.visible_instance_count = blades
 	_grass.material_override.set_shader_parameter("blades", float(blades))
-	_grass.material_override.set_shader_parameter("px", K / s.y)
+	# The reflection at half size: the waves break it up.
+	var tall := maxf(s.y * 0.5 * MIRROR_TALL / K, 16.0)
+	_mirror_vp.size = Vector2i(int(tall * aspect * K / MIRROR_TALL), int(tall))
+	_mirror_grass.material_override.set_shader_parameter("px", K / s.y * 2.0)
+	for n: GeometryInstance3D in [_grass, _lake]:
+		n.material_override.set_shader_parameter("px", K / s.y)
 	for m in _mats:
 		m.set_shader_parameter("hz_aspect", aspect)
 	_since = 1.0
