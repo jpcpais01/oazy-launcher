@@ -1,0 +1,14 @@
+05:10:43.100 runtime 158.0.4370.61, Windows build 26100
+05:10:43.100 profile pwsh: "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo
+05:10:43.100 profile powershell: C:\Windows\system32\WindowsPowerShell\v1.0\powershell.exe -NoLogo
+05:10:43.100 profile cmd: C:\Windows\system32\cmd.exe
+05:10:43.100 profile gitbash: "C:\Program Files\Git\bin\bash.exe" --login -i
+05:10:50.782 page ready
+05:10:54.795 typing into pane 1
+05:10:58.602 echo True, unicode True
+05:10:58.693 saved terminal-powershell.png
+05:11:01.733 saved terminal-split.png
+05:11:02.971 saved terminal-menu.png
+05:11:04.212 saved terminal-find.png
+05:11:04.212 page=True echo=True unicode=True -> PASS
+05:11:04.671 message loop ended, exiting with 0
