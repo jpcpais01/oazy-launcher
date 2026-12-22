@@ -24,66 +24,11 @@ config/windows_native_icon="res://assets/icon.ico"
 
 [shader_globals]
 
-sky_clouds={
+sky_frame={
 "type": "sampler2D",
 "value": ""
 }
 
-hz_base={
-"type": "color",
-"value": Color(0.1137, 0.4235, 0.651, 1)
-}
-
-hz_a={
-"type": "color",
-"value": Color(0.2353, 0.6235, 0.8235, 1)
-}
-
-hz_b={
-"type": "color",
-"value": Color(0.1529, 0.6784, 0.7412, 1)
-}
-
-hz_c={
-"type": "color",
-"value": Color(0.5255, 0.8235, 0.8627, 1)
-}
-
-hz_glow={
-"type": "color",
-"value": Color(0.9569, 1, 0.9882, 1)
-}
-
-sky_mood={
-"type": "vec4",
-"value": Vector4(1, 0, 0, 0)
-}
-
-
-sky_ground={
-"type": "sampler2D",
-"value": ""
-}
-
-sky_mirror={
-"type": "sampler2D",
-"value": ""
-}
-
-sky_depth={
-"type": "sampler2D",
-"value": ""
-}
-
-sky_growth={
-"type": "sampler2D",
-"value": ""
-}
-
-sky_sway={
-"type": "sampler2D",
-"value": ""
-}
 
 music_bands0={
 "type": "vec4",

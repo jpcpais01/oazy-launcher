@@ -1,142 +1,99 @@
 extends Node
 ## Horizon (wallpaper style 9), drawn offscreen so the wallpaper itself, and
-## every glass panel that mirrors it, only read textures.
+## every glass panel that mirrors it, only read one finished picture.
 ##
-## The clouds are real volumes, marched in 3D with light gathered toward the
-## sun: too heavy for every screen pixel, so they render at half the screen
-## each way, at most 30 times a second, into the `sky_clouds` global sampler.
+## Two passes. The sky: clear air, cirrus, stars, the mountains across the
+## water, and eight drifting cumulus clouds. Clouds and mountains were
+## sculpted and lit offline (tools/horizon), each keeping noon sun, low sun
+## and sky light apart, so they're tinted live for any hour yet cost one
+## texture read. Then a small 3D scene in front of it: the lake mirroring
+## that sky, the hill, and its meadow of real grass blades bending in the
+## wind, all placed and moved by the vertex shader.
 ##
-## The land never moves (only the light on it does), so it's baked: the
-## bare meadow as seen (`sky_ground`, full size), as the lake mirrors it
-## (`sky_mirror`), how far away each is (`sky_depth`) and where grass grows
-## (`sky_growth`). A full bake runs once at start and on resize; when the
-## time of day shifts the palette it re-bakes a strip a frame, so it never
-## costs a hitch.
-##
-## The grass is alive: with every cloud frame its blades are drawn swaying
-## in the wind over the baked meadow, with the clouds' shadows, into
-## `sky_sway` (full size), so the wallpaper and glass panels only read it.
-##
-## It only runs while something shows Horizon: the desktop wallpaper, or a
-## Horizon preview card in Settings (they call hold/release).
+## It's only built once something shows Horizon, and only runs while it does:
+## the desktop wallpaper, or a Horizon preview card in Settings (they call
+## hold/release).
 
-const SHADER := preload("res://shaders/sky_clouds.gdshader")
-const BAKE_SHADER := preload("res://shaders/sky_land.gdshader")
-const SWAY_SHADER := preload("res://shaders/sky_sway.gdshader")
 const STYLE := 9
-## Offscreen cloud size as a share of the screen, and cloud frames a
-## second at most; eco effects go smaller and slower.
-const SCALE := 0.5
-const ECO_SCALE := 0.36
-const CLOUD_HZ := 30.0
-const ECO_HZ := 20.0
-## Strips a light change is re-baked in, one a frame.
-const STRIPS := 12
-## How far the palette may drift before the land is re-baked.
-const DRIFT := 0.006
+const DIR := "res://assets/horizon/"
+## Frames a second at most; eco effects go slower, with less grass.
+const FULL_HZ := 60.0
+const ECO_HZ := 24.0
+const BLADES := 170000
+const ECO_BLADES := 70000
+const FLOWERS := 620
+## Seconds before the shaders' clock wraps (HZ_WRAP in the shaders).
+const WRAP := 1024.0
+## The camera, as in shaders/horizon.gdshaderinc.
+const K := 0.85
+const EYE := 0.64
+const CAM := 10.0
 
+## The clouds, farthest first: texture, place across (screen heights from the
+## middle), how high the base sits over the horizon, width, air in front.
+const CLOUDS := [
+	[6, 0.02, 0.040, 0.38, 0.62],
+	[7, 0.60, 0.046, 0.42, 0.60],
+	[4, -0.42, 0.054, 0.34, 0.52],
+	[5, 0.22, 0.064, 0.32, 0.45],
+	[3, 1.00, 0.074, 0.42, 0.36],
+	[2, -0.74, 0.092, 0.56, 0.22],
+	[1, 0.66, 0.128, 0.72, 0.12],
+	[0, -0.13, 0.142, 0.78, 0.06],
+]
+## Screen heights a second a cloud drifts, per unit of height over the
+## horizon: nearer clouds pass faster.
+const DRIFT := 0.014
+
+## Each hour's light. Sky colours as seen; sun and sky light are strengths.
+const LIGHTS := {
+	"day": {"zenith": Color("155fb8"), "mid": Color("4a9ce2"), "low": Color("c2e2f6"),
+		"sun": Vector3(1.42, 1.33, 1.16), "amb": Vector3(0.36, 0.50, 0.70), "mood": Vector3(1, 0, 0),
+		"dir": Vector3(0.42, 0.78, 0.46), "uv": Vector2(1.04, -0.12)},
+	"dawn": {"zenith": Color("4c7dbd"), "mid": Color("b9b4d0"), "low": Color("ffd9b0"),
+		"sun": Vector3(1.75, 1.12, 0.66), "amb": Vector3(0.36, 0.37, 0.50), "mood": Vector3(0, 1, 0),
+		"dir": Vector3(0.80, 0.34, -0.34), "uv": Vector2(0.915, 0.55)},
+	"dusk": {"zenith": Color("333f80"), "mid": Color("b56f94"), "low": Color("ffb173"),
+		"sun": Vector3(1.80, 0.88, 0.42), "amb": Vector3(0.30, 0.27, 0.44), "mood": Vector3(0, 1, 0),
+		"dir": Vector3(0.80, 0.30, -0.34), "uv": Vector2(0.915, 0.556)},
+	"night": {"zenith": Color("050b20"), "mid": Color("122650"), "low": Color("35568a"),
+		"sun": Vector3(0.20, 0.27, 0.42), "amb": Vector3(0.045, 0.075, 0.155), "mood": Vector3(0, 0, 1),
+		"dir": Vector3(0.30, 0.62, -0.5), "uv": Vector2(0.44, 0.17)},
+}
+
+var _sky_vp: SubViewport
+var _air: ColorRect
+var _range: TextureRect
+var _clouds: Array[TextureRect] = []
 var _vp: SubViewport
-var _rect: ColorRect
-var _mat: ShaderMaterial
-var _sway_vp: SubViewport
-var _sway_rect: ColorRect
-var _sway_mat: ShaderMaterial
-## mode 0 land, 1 mirror, 2 depth, 3 growth: each {vp, rect, mat, scale}.
-var _bakes: Array[Dictionary] = []
+var _camera: Camera3D
+var _back: MeshInstance3D
+var _grass: MultiMeshInstance3D
+## Every material in the scene: they all share the hour's light.
+var _mats: Array[ShaderMaterial] = []
 var _holds := 0
 var _on := false
-## Frames left to draw whole before blending resumes.
-var _fresh := 2
-var _since := 0.0
-## Next strip to bake, or -1 when the bake is up to date.
-var _strip := -1
-## Bake everything in one frame (start, resize).
-var _full := true
-var _baked := PackedFloat32Array()
-var _check := 0.0
-var _screen := Vector2(1920, 1080)
+var _since := 1.0
 var _light_t := 0.0
-## Horizon's own palette (see _horizon_light), as last published.
-var _hz: Array = []
-
-const HZ_NAMES := ["hz_base", "hz_a", "hz_b", "hz_c", "hz_glow"]
-## Each light's mood: noon, golden hour, night.
-const MOODS := {"day": Vector3(1, 0, 0), "dawn": Vector3(0, 1, 0), "dusk": Vector3(0, 1, 0), "night": Vector3(0, 0, 1)}
+var _clock := 0.0
+## How far the breeze has carried the clouds, in seconds.
+var _drift := 0.0
+var _size := Vector2(1920, 1080)
 
 
 func _ready() -> void:
-	_vp = SubViewport.new()
-	_vp.transparent_bg = false
-	_vp.disable_3d = true
-	# Each frame is blended into the last (see sky_clouds.gdshader).
-	_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	_vp.size = Vector2i(16, 9)
-	_rect = ColorRect.new()
-	_rect.color = Color.WHITE
-	_mat = ShaderMaterial.new()
-	_mat.shader = SHADER
-	_mat.set_shader_parameter("wall_style", STYLE)
-	_rect.material = _mat
-	_vp.add_child(_rect)
-	add_child(_vp)
-	RenderingServer.global_shader_parameter_set("sky_clouds", _vp.get_texture())
-	var names := ["sky_ground", "sky_mirror", "sky_depth", "sky_growth"]
-	for mode in 4:
-		# The mirror is blurred by ripples, so half size does; distances
-		# must be sharp, or cloud shadows go blocky.
-		var b := {"scale": 0.5 if mode == 1 else 1.0}
-		var vp := SubViewport.new()
-		# Alpha carries coverage, so keep it.
-		vp.transparent_bg = true
-		vp.disable_3d = true
-		# Strips paint over the last bake.
-		vp.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
-		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		vp.size = Vector2i(16, 9)
-		var rect := ColorRect.new()
-		rect.color = Color.WHITE
-		var mat := ShaderMaterial.new()
-		mat.shader = BAKE_SHADER
-		mat.set_shader_parameter("wall_style", STYLE)
-		mat.set_shader_parameter("mode", mode)
-		rect.material = mat
-		vp.add_child(rect)
-		add_child(vp)
-		RenderingServer.global_shader_parameter_set(names[mode], vp.get_texture())
-		b["vp"] = vp
-		b["rect"] = rect
-		b["mat"] = mat
-		_bakes.append(b)
-	# Added after the bakes, so on a frame both run it draws over the new one.
-	_sway_vp = SubViewport.new()
-	_sway_vp.transparent_bg = true
-	_sway_vp.disable_3d = true
-	_sway_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
-	_sway_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	_sway_vp.size = Vector2i(16, 9)
-	_sway_rect = ColorRect.new()
-	_sway_rect.color = Color.WHITE
-	_sway_mat = ShaderMaterial.new()
-	_sway_mat.shader = SWAY_SHADER
-	_sway_mat.set_shader_parameter("wall_style", STYLE)
-	_sway_rect.material = _sway_mat
-	_sway_vp.add_child(_sway_rect)
-	add_child(_sway_vp)
-	RenderingServer.global_shader_parameter_set("sky_sway", _sway_vp.get_texture())
 	get_tree().root.size_changed.connect(_resize)
 	Settings.changed.connect(func(key: String, _v: Variant) -> void:
 		if key in ["wallpaper", "wallpaper_light", "effects"]:
+			_refresh()
 			if key == "effects":
 				_resize()
-			_refresh()
 	)
 	Music.toggled.connect(func(_on_: bool) -> void: _refresh())
-	_resize()
 	_refresh()
 
 
-## A Horizon preview is showing: keep the clouds running.
+## A Horizon preview is showing: keep the scene running.
 func hold() -> void:
 	_holds += 1
 	_refresh()
@@ -148,138 +105,231 @@ func release() -> void:
 
 
 func _refresh() -> void:
-	var want := _holds > 0 or (not Music.on and Wallpaper.style_index(str(Settings.get_value("wallpaper"))) == STYLE)
-	if want and not _on:
-		_fresh = 2
+	_on = _holds > 0 or (not Music.on and Wallpaper.style_index(str(Settings.get_value("wallpaper"))) == STYLE)
+	set_process(_on)
+	if _on:
+		if _vp == null:
+			_build()
 		_since = 1.0
-		_check = 0.0
-	_on = want
-	set_process(want)
-	if not want:
-		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		_sway_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		for b in _bakes:
-			b["vp"].render_target_update_mode = SubViewport.UPDATE_DISABLED
-	else:
-		_sync_light()
-		_horizon_light()
+		_light()
 
 
 func _process(delta: float) -> void:
-	_sync_light()
+	_since += delta
 	_light_t -= delta
+	if _since < 1.0 / (ECO_HZ if _eco() else FULL_HZ) - 0.002:
+		return
+	# Never leap after a stall: the wind just carries on.
+	var step := minf(_since, 0.25)
+	_since = 0.0
+	_clock = fposmod(_clock + step, WRAP)
+	_drift += step
 	if _light_t <= 0.0:
 		_light_t = 1.0
-		_horizon_light()
-	_since += delta
-	var hz := ECO_HZ if _eco() else CLOUD_HZ
-	if _since >= 1.0 / hz - 0.002 or _fresh > 0:
-		# Start each run (and each new size) from a whole frame, then let
-		# the frames average away the march's grain. A long gap (a slow PC)
-		# keeps less of the old picture, so drifting clouds never trail.
-		var a := 0.14 if _since < 0.07 else clampf(_since * 2.5, 0.14, 1.0)
-		_mat.set_shader_parameter("accum", 1.0 if _fresh > 0 else a)
-		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-		_sway_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-		_fresh = maxi(_fresh - 1, 0)
-		_since = 0.0
-	_bake_step(delta)
+		_light()
+	for m in _mats:
+		m.set_shader_parameter("hz_t", _clock)
+	_place_clouds()
+	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
-## Keep the baked land in step with the light: whole at once when it must
-## be, otherwise a strip a frame.
-func _bake_step(delta: float) -> void:
-	if _strip < 0 and not _full:
-		_check -= delta
-		if _check > 0.0:
-			return
-		_check = 2.0
-		if _drift(_palette()) < DRIFT:
-			return
-		_strip = 0
-	var key := _palette()
-	for mode in _bakes.size():
-		var b := _bakes[mode]
-		# Where grass grows doesn't change with the light.
-		if mode == 3 and not _full:
-			continue
-		var vp: SubViewport = b["vp"]
-		var rect: ColorRect = b["rect"]
-		var mat: ShaderMaterial = b["mat"]
-		var size := Vector2(vp.size)
-		mat.set_shader_parameter("target_px", size)
-		if _full:
-			rect.position = Vector2.ZERO
-			rect.size = size
-		else:
-			var y0 := floorf(size.y * _strip / STRIPS)
-			var y1 := floorf(size.y * (_strip + 1) / STRIPS)
-			rect.position = Vector2(0, y0)
-			rect.size = Vector2(size.x, y1 - y0)
-		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	if _full:
-		_full = false
-		_strip = -1
-		_baked = key
-	else:
-		_strip += 1
-		if _strip >= STRIPS:
-			_strip = -1
-			_baked = key
+func _eco() -> bool:
+	return Settings.get_value("effects") == "eco"
 
 
-func _palette() -> PackedFloat32Array:
-	var out := PackedFloat32Array()
-	for c in _hz:
-		out.append_array([c.r, c.g, c.b])
-	return out
+func _material(path: String) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://shaders/%s.gdshader" % path)
+	m.set_shader_parameter("hz_noise", load(DIR + "noise.png"))
+	_mats.append(m)
+	return m
 
 
-func _drift(key: PackedFloat32Array) -> float:
-	if key.size() != _baked.size():
-		return 1.0
-	var d := 0.0
-	for i in key.size():
-		d = maxf(d, absf(key[i] - _baked[i]))
-	return d
+func _build() -> void:
+	_sky_vp = SubViewport.new()
+	_sky_vp.disable_3d = true
+	_sky_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_sky_vp)
+	_air = ColorRect.new()
+	_air.material = _material("horizon_sky")
+	_sky_vp.add_child(_air)
+	for i in CLOUDS.size():
+		var c: Array = CLOUDS[i]
+		var t := TextureRect.new()
+		t.texture = load(DIR + "cloud_%d.png" % c[0])
+		t.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		var m := _material("horizon_cloud")
+		m.set_shader_parameter("air", c[4])
+		m.set_shader_parameter("seed", 0.137 * i)
+		t.material = m
+		_sky_vp.add_child(t)
+		_clouds.append(t)
+	_range = TextureRect.new()
+	_range.texture = load(DIR + "range_colour.png")
+	_range.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_range.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	var rm := _material("horizon_range")
+	rm.set_shader_parameter("light_tex", load(DIR + "range_light.png"))
+	_range.material = rm
+	_sky_vp.add_child(_range)
+
+	_vp = SubViewport.new()
+	_vp.own_world_3d = true
+	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_vp)
+	_camera = Camera3D.new()
+	_camera.position = Vector3(0, CAM, 0)
+	# Off-centre, not tilted, so eye level sits low and verticals stay true.
+	_camera.set_frustum(K, Vector2(0.0, (EYE - 0.5) * K), 1.0, 12000.0)
+	_camera.environment = Environment.new()
+	_camera.environment.background_mode = Environment.BG_COLOR
+	_vp.add_child(_camera)
+	_camera.current = true
+
+	_back = MeshInstance3D.new()
+	_back.mesh = QuadMesh.new()
+	_back.position = Vector3(0, CAM, -11000)
+	_solid(_back, "horizon_back")
+	var lake := MeshInstance3D.new()
+	lake.mesh = _grid(1, 1, Rect2(-14000, -10500, 28000, 10460))
+	_solid(lake, "horizon_lake")
+	for m: ShaderMaterial in [_back.material_override, lake.material_override]:
+		m.set_shader_parameter("sky_tex", _sky_vp.get_texture())
+	var hill := MeshInstance3D.new()
+	hill.mesh = _grid(140, 190, Rect2(0, 0, 1, 1))
+	hill.custom_aabb = AABB(Vector3(-300, -80, -200), Vector3(600, 160, 220))
+	_solid(hill, "horizon_hill")
+
+	_grass = MultiMeshInstance3D.new()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _blade()
+	mm.instance_count = BLADES
+	_grass.multimesh = mm
+	_grass.custom_aabb = hill.custom_aabb
+	_solid(_grass, "horizon_grass")
+	var flowers := MultiMeshInstance3D.new()
+	var fm := MultiMesh.new()
+	fm.transform_format = MultiMesh.TRANSFORM_3D
+	fm.mesh = _grid(1, 1, Rect2(0, 0, 1, 1))
+	fm.instance_count = FLOWERS
+	flowers.multimesh = fm
+	flowers.custom_aabb = hill.custom_aabb
+	_solid(flowers, "horizon_flower")
+	RenderingServer.global_shader_parameter_set("sky_frame", _vp.get_texture())
+	_resize()
+
+
+func _solid(node: GeometryInstance3D, shader: String) -> void:
+	node.material_override = _material(shader)
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_vp.add_child(node)
+
+
+## A flat sheet of w by h cells over `area` (x, z), its place in it as UV.
+func _grid(w: int, h: int, area: Rect2) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	# Nearest rows first: what they hide is never shaded.
+	for j in h + 1:
+		for i in w + 1:
+			var uv := Vector2(float(i) / w, float(j) / h)
+			var p := area.position + uv * area.size
+			verts.append(Vector3(p.x, 0, p.y))
+			uvs.append(uv)
+			if i < w and j < h:
+				var a := j * (w + 1) + i
+				idx.append_array([a, a + 1, a + w + 1, a + 1, a + w + 2, a + w + 1])
+	return _mesh(verts, uvs, idx)
+
+
+## One blade of grass: a strip that narrows to a point. UV.x is across it,
+## UV.y from root to tip.
+func _blade() -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var steps := [0.0, 0.3, 0.58, 0.82]
+	for s: float in steps:
+		for x in 2:
+			verts.append(Vector3(x, s, 0))
+			uvs.append(Vector2(x, s))
+	verts.append(Vector3(0.5, 1, 0))
+	uvs.append(Vector2(0.5, 1))
+	for j in steps.size() - 1:
+		var a := j * 2
+		idx.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
+	idx.append_array([6, 7, 8])
+	return _mesh(verts, uvs, idx)
+
+
+func _mesh(verts: PackedVector3Array, uvs: PackedVector2Array, idx: PackedInt32Array) -> ArrayMesh:
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 func _resize() -> void:
+	if _vp == null:
+		return
 	var s := Vector2(get_tree().root.size)
-	if s.x < 2.0 or s.y < 2.0:
+	if s.x < 64.0 or s.y < 36.0:
 		s = Vector2(1920, 1080)
-	_screen = s
-	var sc := ECO_SCALE if _eco() else SCALE
-	_vp.size = Vector2i(maxi(int(s.x * sc), 64), maxi(int(s.y * sc), 36))
-	_rect.size = Vector2(_vp.size)
-	_mat.set_shader_parameter("aspect", s.x / s.y)
-	for b in _bakes:
-		var vp: SubViewport = b["vp"]
-		vp.size = Vector2i(maxi(int(s.x * b["scale"]), 64), maxi(int(s.y * b["scale"]), 36))
-		b["mat"].set_shader_parameter("aspect", s.x / s.y)
-	_sway_vp.size = Vector2i(maxi(int(s.x), 64), maxi(int(s.y), 36))
-	_sway_rect.size = Vector2(_sway_vp.size)
-	_sway_mat.set_shader_parameter("target_px", Vector2(_sway_vp.size))
-	_sway_mat.set_shader_parameter("aspect", s.x / s.y)
-	_fresh = 2
-	_full = true
+	_size = s
+	var aspect := s.x / s.y
+	_vp.size = Vector2i(s)
+	_vp.msaa_3d = Viewport.MSAA_2X if _eco() else Viewport.MSAA_4X
+	_sky_vp.size = Vector2i(s)
+	_air.size = s
+	# The mountains' strip is 3456x320, drawn for a screen 1440 tall.
+	var u := s.y / 1440.0
+	_range.size = Vector2(3456, 320) * u
+	_range.position = Vector2((s.x - _range.size.x) * 0.5, s.y * (EYE + 0.0015) - _range.size.y)
+	(_back.mesh as QuadMesh).size = Vector2(aspect, 1.0) * K * 11000.0 * 2.0
+	var blades := ECO_BLADES if _eco() else BLADES
+	# Wider screens see more hill.
+	_grass.multimesh.visible_instance_count = blades
+	_grass.material_override.set_shader_parameter("blades", float(blades))
+	_grass.material_override.set_shader_parameter("px", K / s.y)
+	for m in _mats:
+		m.set_shader_parameter("hz_aspect", aspect)
+	_since = 1.0
 
 
-## Horizon's light for this hour. The shared wallpaper palette blends
-## straight from one light to the next, which goes grey in between (sky blue
-## and sunset orange average to grey). Horizon instead holds each light
-## longer, crosses over in the middle of the gap and keeps the colours as
-## vivid as the lights either side. It also says how much of each mood
-## (noon, golden hour, night) is in the mix, for the shader's sun, moon and
-## stars.
-func _horizon_light() -> void:
+func _place_clouds() -> void:
+	var half := _size.x / _size.y * 0.5
+	for i in CLOUDS.size():
+		var c: Array = CLOUDS[i]
+		var t := _clouds[i]
+		var w: float = c[3]
+		var h := w * t.texture.get_height() / t.texture.get_width()
+		# Off one side, back on the other.
+		var edge := maxf(half, 0.9) + w * 0.5 + 0.06
+		var x := fposmod(float(c[1]) + _drift * DRIFT * float(c[2]) + edge, edge * 2.0) - edge
+		t.size = Vector2(w, h) * _size.y
+		t.position = Vector2(half + x - w * 0.5, EYE - float(c[2]) - h) * _size.y
+
+
+## The light for this hour. "auto" crosses from one light to the next in the
+## middle of the gap between them, keeping colours vivid on the way (sky blue
+## and sunset orange would average to grey).
+func _light(hour := -1.0) -> void:
 	var light := str(Settings.get_value("wallpaper_light"))
 	var a := light
 	var b := light
 	var k := 0.0
-	if not Wallpaper.PALETTES.has(light):
-		var t := Time.get_time_dict_from_system()
-		var hour := float(t["hour"]) + float(t["minute"]) / 60.0 + float(t["second"]) / 3600.0
+	if not LIGHTS.has(light):
+		if hour < 0.0:
+			var t := Time.get_time_dict_from_system()
+			hour = float(t["hour"]) + float(t["minute"]) / 60.0 + float(t["second"]) / 3600.0
 		a = "night"
 		b = "night"
 		for i in Wallpaper.KEYS.size() - 1:
@@ -288,19 +338,31 @@ func _horizon_light() -> void:
 			if hour >= float(ka[0]) and hour <= float(kb[0]):
 				a = str(ka[1])
 				b = str(kb[1])
-				var span := float(kb[0]) - float(ka[0])
-				k = 0.0 if span <= 0.0 else (hour - float(ka[0])) / span
+				k = (hour - float(ka[0])) / maxf(float(kb[0]) - float(ka[0]), 0.001)
 				break
 	k = smoothstep(0.2, 0.8, k)
-	var pa: Array = Wallpaper.PALETTES[a]
-	var pb: Array = Wallpaper.PALETTES[b]
-	_hz = []
-	for j in HZ_NAMES.size():
-		var c := vivid_mix(pa[j], pb[j], k)
-		_hz.append(c)
-		RenderingServer.global_shader_parameter_set(HZ_NAMES[j], c)
-	var m: Vector3 = (MOODS[a] as Vector3).lerp(MOODS[b], k)
-	RenderingServer.global_shader_parameter_set("sky_mood", Vector4(m.x, m.y, m.z, 0.0))
+	var la: Dictionary = LIGHTS[a]
+	var lb: Dictionary = LIGHTS[b]
+	var p := {
+		"hz_sun": (la["sun"] as Vector3).lerp(lb["sun"], k),
+		"hz_amb": (la["amb"] as Vector3).lerp(lb["amb"], k),
+		"hz_mood": (la["mood"] as Vector3).lerp(lb["mood"], k),
+		"hz_sun_dir": (la["dir"] as Vector3).lerp(lb["dir"], k).normalized(),
+	}
+	for n: String in ["zenith", "mid", "low"]:
+		var c := vivid_mix(la[n], lb[n], k).srgb_to_linear()
+		p["hz_" + n] = Vector3(c.r, c.g, c.b)
+	# Sun and moon trade places halfway, faded out as they do; by day the
+	# sun only climbs out of the picture.
+	if "night" in [a, b] and a != b:
+		p["hz_sun_uv"] = la["uv"] if k < 0.5 else lb["uv"]
+		p["hz_orb"] = smoothstep(0.0, 0.7, absf(k * 2.0 - 1.0))
+	else:
+		p["hz_sun_uv"] = (la["uv"] as Vector2).lerp(lb["uv"], k)
+		p["hz_orb"] = 1.0
+	for m in _mats:
+		for key: String in p:
+			m.set_shader_parameter(key, p[key])
 
 
 ## Mix two colours without losing their colourfulness on the way.
@@ -314,33 +376,9 @@ static func vivid_mix(a: Color, b: Color, k: float) -> Color:
 	var d := Vector3(c.r - lc, c.g - lc, c.b - lc)
 	var cur := d.length()
 	if cur > 0.0001:
-		d *= lerpf(ca, cb, k) / cur
+		d *= minf(lerpf(ca, cb, k) / cur, 3.0)
 	return Color(clampf(lc + d.x, 0.0, 1.0), clampf(lc + d.y, 0.0, 1.0), clampf(lc + d.z, 0.0, 1.0))
 
 
 static func _lum(c: Color) -> float:
 	return c.r * 0.299 + c.g * 0.587 + c.b * 0.114
-
-
-func _eco() -> bool:
-	return Settings.get_value("effects") == "eco"
-
-
-## The same light as the wallpaper: the desktop's, once it's up.
-func _sync_light() -> void:
-	var mats: Array[ShaderMaterial] = [_mat, _sway_mat]
-	for b in _bakes:
-		mats.append(b["mat"])
-	if not Wallpaper.shared.is_empty():
-		for k in ["speed"] + Wallpaper.PARAMS:
-			if Wallpaper.shared.has(k):
-				for m in mats:
-					m.set_shader_parameter(k, Wallpaper.shared[k])
-		return
-	var t := Time.get_time_dict_from_system()
-	var p := Wallpaper.palette_for(str(Settings.get_value("wallpaper_light")), float(t["hour"]) + float(t["minute"]) / 60.0)
-	for i in Wallpaper.PARAMS.size():
-		for m in mats:
-			m.set_shader_parameter(Wallpaper.PARAMS[i], p[i])
-	for m in mats:
-		m.set_shader_parameter("speed", 0.35 if Settings.get_value("effects") == "eco" else 1.0)

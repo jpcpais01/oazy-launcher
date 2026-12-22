@@ -113,6 +113,15 @@ func _ready() -> void:
 		await _avatar(main)
 		get_tree().quit()
 		return
+	if OS.get_environment("OAZY_SHOTS_ONLY") == "horizon":
+		# Dev runs: the desktop over Horizon, at each hour.
+		Settings.set_value("wallpaper", "horizon")
+		for light in ["day", "dusk", "night"]:
+			Settings.set_value("wallpaper_light", light)
+			await _wait(1.5)
+			await shot("01h-desktop-horizon-" + light)
+		get_tree().quit()
+		return
 	if OS.get_environment("OAZY_SHOTS_ONLY") == "notepad":
 		await _wait(1.0)
 		main.notepad.open(main.taskbar._notepad_btn)
