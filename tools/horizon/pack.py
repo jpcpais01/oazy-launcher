@@ -1,6 +1,6 @@
 """Packs the Horizon bakes into the textures the wallpaper reads.
 
-  python3 pack.py clouds <out dir> <raw>...   path traced clouds (cloud.cpp)
+  python3 pack.py clouds <out dir> <raw>...   bands of cloud, farthest first (field.cpp)
   python3 pack.py range <out dir> <raw>       mountains and hills (range.cpp)
   python3 pack.py noise <out dir>             the shared tiling noise
 """
@@ -24,29 +24,6 @@ def blur(a, passes=1):
     return a
 
 
-def denoise(a):
-    """Edge-aware wavelet filter: takes the path tracer's grain, keeps every puff."""
-    al = a[..., 3:4]
-    c = a[..., :3].astype(np.float32)
-    k = [1 / 16, 1 / 4, 3 / 8, 1 / 4, 1 / 16]
-    for level, sigma in enumerate((0.55, 0.26, 0.13)):
-        step = 1 << level
-        w0 = blur(al, 2) + 1e-4
-        guide = blur(c * al, 2) / w0
-        acc = np.zeros_like(c)
-        tot = np.zeros_like(al)
-        for i in range(5):
-            for j in range(5):
-                dy, dx = (i - 2) * step, (j - 2) * step
-                g = shift(guide, dy, dx)
-                d = ((g - guide) ** 2).sum(-1, keepdims=True)
-                w = k[i] * k[j] * np.exp(-d / (sigma * sigma * 0.12)) * shift(al, dy, dx)
-                acc += shift(c, dy, dx) * w
-                tot += w
-        c = np.where(tot > 1e-5, acc / np.maximum(tot, 1e-5), c)
-    return np.concatenate([c, al], -1)
-
-
 def spread(a):
     """Carry the edge colours outward, so filtering never picks up black."""
     al = a[..., 3:4]
@@ -63,19 +40,20 @@ def spread(a):
 
 
 def clouds(out, raws):
-    for path in raws:
-        a = np.fromfile(path, np.float32)
-        h = int(round((len(a) / 8) ** 0.5))
-        a = a.reshape(h, h * 2, 4)
-        a[..., 3:4] = np.clip(blur(a[..., 3:4]), 0, 1)
-        a = spread(denoise(a))
+    """The bands, farthest first. Prints the view slopes sky_clouds.gd needs."""
+    for i, path in enumerate(raws):
+        b = open(path, "rb").read()
+        w, h = np.frombuffer(b[:8], np.int32)
+        low, high = np.frombuffer(b[8:16], np.float32)
+        a = np.frombuffer(b[16:], np.float32).reshape(h, w, 4)
+        # Only keep the rows that hold any cloud.
+        rows = np.where(a[..., 3].max(1) > 0.01)[0]
+        top, bot = max(rows[0] - 4, 0), min(rows[-1] + 5, h)
+        step = (high - low) / h
+        a = spread(a[top:bot])
         a[..., :3] = np.sqrt(a[..., :3] / 2)
-        n = path.rsplit("/", 1)[-1].split(".")[0].lstrip("c")
-        # Empty sky above and below is cut off: only keep the band used.
-        rows = np.where(a[..., 3].max(1) > 0.004)[0]
-        top, bot = max(rows[0] - h // 40, 0), min(rows[-1] + h // 40, h)
-        bot = top + (bot - top) // 4 * 4
-        save(f"{out}/cloud_{n}.png", a[top:bot])
+        save(f"{out}/clouds_{i}.png", a)
+        print(i, f"{high - bot * step:.4f}, {high - top * step:.4f}", a.shape)
 
 
 def mountains(out, raw):

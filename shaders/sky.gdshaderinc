@@ -11,5 +11,8 @@ vec3 wall_sky(vec2 uv, float ph) {
 	// A soft, wide shade behind the clock and date keeps white type legible
 	// when a bright cloud drifts past.
 	vec2 sc = (uv - vec2(0.13, 0.22)) / vec2(0.3, 0.26);
-	return col * (1.0 - 0.27 * exp(-dot(sc, sc)));
+	col *= 1.0 - 0.27 * exp(-dot(sc, sc));
+	// And only the brightest cloud is held back where the row labels sit.
+	float row = (uv.y - 0.505) / 0.07;
+	return col * (1.0 - 0.28 * exp(-row * row) * smoothstep(0.55, 0.95, dot(col, vec3(0.3, 0.6, 0.1))));
 }

@@ -19,5 +19,11 @@ void fragment() {
 	// Between the blades up close; the same tone as the whole sward far off.
 	float open = mix(0.42, 0.86, smoothstep(12.0, 70.0, ground.y));
 	vec3 col = hz_grass_light(hz_meadow(ground), hz_hill_normal(ground), view, hz_cloud_shade(ground), open);
+	float grows = hz_grows(ground, p.y);
+	if (grows < 1.0) {
+		float l = clamp((dot(hz_hill_normal(ground), hz_sun_dir) + 0.2) / 1.2, 0.0, 1.0);
+		vec3 sand = hz_sand(ground, p.y) * (hz_sun * l * 0.85 * hz_cloud_shade(ground) + hz_amb * 0.9);
+		col = mix(hz_moonlit(sand, 0.6), col, grows);
+	}
 	ALBEDO = hz_srgb(hz_tone(hz_haze(col, ground.y)));
 }

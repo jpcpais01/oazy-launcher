@@ -11,6 +11,8 @@ void fragment() {
 	vec4 c = texture(TEXTURE, UV);
 	vec4 l = texture(light_tex, UV);
 	vec3 col = c.rgb * c.rgb * (hz_sun * mix(l.g * 1.3, l.r, hz_mood.x) * 1.1 + hz_amb * l.b);
+	// Fields across the water look softer than the grass underfoot.
+	col = hz_moonlit(mix(vec3(dot(col, vec3(0.3, 0.6, 0.1))), col, 0.7) * mix(vec3(0.82, 0.86, 0.95), vec3(1.0), smoothstep(3.0, 9.0, l.a * 23.0)), 0.75);
 	float km = l.a * 23.0;
 	float up = 1.0 - UV.y;
 	// Blue air with distance, and a soft mist pooling along the valley.

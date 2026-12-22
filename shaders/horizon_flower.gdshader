@@ -19,13 +19,14 @@ void vertex() {
 	float h1 = hash(id, 1.0);
 	float h2 = hash(id, 2.0);
 	float h3 = hash(id, 3.0);
-	float d = 5.0 * pow(3.8, h1);
-	vec2 g = vec2((h2 - 0.5) * (hz_aspect * HZ_K + 0.1) * d, d);
+	float d = 5.0 * pow(5.0, h1);
+	vec2 g = vec2(mix(-0.5 * hz_aspect * HZ_K - 0.05, min(0.5 * hz_aspect * HZ_K, hz_shore(d) / d), h2) * d, d);
 	// Only where they gather.
 	float drift = textureLod(hz_noise, g / vec2(19.0, 23.0) + 0.45, 0.0).g;
-	float grows = smoothstep(0.56, 0.66, drift + (h3 - 0.5) * 0.08);
+	float grows = smoothstep(0.53, 0.63, drift + (h3 - 0.5) * 0.08);
 	// Far off they'd only be specks.
-	grows *= 1.0 - smoothstep(12.0, 19.0, d);
+	grows *= 1.0 - smoothstep(17.0, 25.0, d);
+	grows *= step(1.6, hz_hill(g));
 	kind = step(0.72, hash(id, 5.0));
 	float gust = hz_gust(g);
 	float sway = sin(6.2831853 * (hz_scroll(floor(500.0 + 500.0 * h3)) + h2 * 5.0));
@@ -53,5 +54,5 @@ void fragment() {
 	vec3 gold = vec3(0.95, 0.56, 0.03);
 	vec3 col = mix(vec3(0.95, 0.96, 0.93) * (0.8 + 0.2 * r), vec3(1.0, 0.72, 0.04), kind);
 	col = mix(gold, col, smoothstep(0.26, 0.36, r + kind * 0.2));
-	ALBEDO = hz_srgb(hz_tone(col * lit));
+	ALBEDO = hz_srgb(hz_tone(hz_moonlit(col * lit, 0.7)));
 }
