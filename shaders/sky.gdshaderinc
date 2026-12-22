@@ -12,7 +12,8 @@ vec3 wall_sky(vec2 uv, float ph) {
 	// when a bright cloud drifts past.
 	vec2 sc = (uv - vec2(0.13, 0.22)) / vec2(0.3, 0.26);
 	col *= 1.0 - 0.27 * exp(-dot(sc, sc));
-	// And only the brightest cloud is held back where the row labels sit.
-	float row = (uv.y - 0.505) / 0.07;
-	return col * (1.0 - 0.28 * exp(-row * row) * smoothstep(0.55, 0.95, dot(col, vec3(0.3, 0.6, 0.1))));
+	// And a small one behind the label over the recent games, the only bare
+	// type that sits against the clouds: blue, so they stay clean.
+	vec2 lc = (uv - vec2(0.598, 0.505)) / vec2(0.065, 0.035);
+	return col * (1.0 - vec3(0.34, 0.27, 0.17) * exp(-dot(lc, lc)));
 }
