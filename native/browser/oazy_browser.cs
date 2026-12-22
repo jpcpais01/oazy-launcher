@@ -3155,15 +3155,15 @@ namespace OazyBrowser
 			if (step != 2 || t.IsNtp) return;
 			Log("page loaded: " + ok + " " + t.Url);
 			// A navigation that gets cancelled or blips on the network reports
-			// failure straight away; give the page a couple more tries.
-			if (!ok && ++retries <= 2) { RetryLater(); return; }
+			// failure straight away; try again, waiting longer each time.
+			if (!ok && ++retries <= 4) { RetryLater(); return; }
 			pageOk = ok;
 			Next();
 		}
 
 		async void RetryLater()
 		{
-			await Task.Delay(1500);
+			await Task.Delay(1500 * retries * retries);
 			win.TestNavigate(TestUrl);
 		}
 

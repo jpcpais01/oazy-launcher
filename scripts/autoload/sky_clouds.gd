@@ -3,8 +3,8 @@ extends Node
 ## every glass panel that mirrors it, only read one finished picture.
 ##
 ## Two passes. The sky: clear air, cirrus, stars, the mountains across the
-## water, and eight drifting cumulus clouds. Clouds and mountains were
-## sculpted and lit offline (tools/horizon), each keeping noon sun, low sun
+## water, and three bands of drifting cumulus. Clouds and mountains were
+## grown and lit offline (tools/horizon), each keeping noon sun, low sun
 ## and sky light apart, so they're tinted live for any hour yet cost one
 ## texture read. Then a small 3D scene in front of it: the lake mirroring
 ## that sky, the hill, and its meadow of real grass blades bending in the
@@ -21,7 +21,7 @@ const FULL_HZ := 60.0
 const ECO_HZ := 24.0
 const BLADES := 170000
 const ECO_BLADES := 70000
-const FLOWERS := 620
+const FLOWERS := 520
 ## Seconds before the shaders' clock wraps (HZ_WRAP in the shaders).
 const WRAP := 1024.0
 ## The camera, as in shaders/horizon.gdshaderinc.
@@ -29,21 +29,18 @@ const K := 0.85
 const EYE := 0.64
 const CAM := 10.0
 
-## The clouds, farthest first: texture, place across (screen heights from the
-## middle), how high the base sits over the horizon, width, air in front.
+## The clouds: bands of sky, farthest first. How far away each is (km), how
+## high over the horizon its picture starts and ends (view slopes, printed by
+## tools/horizon/pack.py), and where along it the view starts.
 const CLOUDS := [
-	[6, 0.02, 0.040, 0.38, 0.62],
-	[7, 0.60, 0.046, 0.42, 0.60],
-	[4, -0.42, 0.054, 0.34, 0.52],
-	[5, 0.22, 0.064, 0.32, 0.45],
-	[3, 1.00, 0.074, 0.42, 0.36],
-	[2, -0.74, 0.092, 0.56, 0.22],
-	[1, 0.66, 0.128, 0.72, 0.12],
-	[0, -0.13, 0.142, 0.78, 0.06],
+	[22.6, 0.0289, 0.1328, 0.10],
+	[9.9, 0.0713, 0.2956, 0.55],
+	[4.6, 0.1570, 0.5440, 0.62],
 ]
-## Screen heights a second a cloud drifts, per unit of height over the
-## horizon: nearer clouds pass faster.
-const DRIFT := 0.014
+## A band's width in screen heights, and the breeze in km a second (brisk,
+## so the sky is seen to move).
+const SPAN := 3.2
+const BREEZE := 0.009
 
 ## Each hour's light. Sky colours as seen; sun and sky light are strengths.
 const LIGHTS := {
@@ -64,7 +61,7 @@ const LIGHTS := {
 var _sky_vp: SubViewport
 var _air: ColorRect
 var _range: TextureRect
-var _clouds: Array[TextureRect] = []
+var _clouds: Array[ColorRect] = []
 var _vp: SubViewport
 var _camera: Camera3D
 var _back: MeshInstance3D
@@ -156,13 +153,11 @@ func _build() -> void:
 	_sky_vp.add_child(_air)
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
-		var t := TextureRect.new()
-		t.texture = load(DIR + "cloud_%d.png" % c[0])
-		t.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-		t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		var t := ColorRect.new()
 		var m := _material("horizon_cloud")
-		m.set_shader_parameter("air", c[4])
-		m.set_shader_parameter("seed", 0.137 * i)
+		m.set_shader_parameter("band", load(DIR + "clouds_%d.png" % i))
+		m.set_shader_parameter("air", 1.0 - exp(-float(c[0]) * 0.034))
+		m.set_shader_parameter("span", SPAN)
 		t.material = m
 		_sky_vp.add_child(t)
 		_clouds.append(t)
@@ -193,7 +188,7 @@ func _build() -> void:
 	_back.position = Vector3(0, CAM, -11000)
 	_solid(_back, "horizon_back")
 	var lake := MeshInstance3D.new()
-	lake.mesh = _grid(1, 1, Rect2(-14000, -10500, 28000, 10460))
+	lake.mesh = _grid(1, 1, Rect2(-14000, -10500, 28000, 10490))
 	_solid(lake, "horizon_lake")
 	for m: ShaderMaterial in [_back.material_override, lake.material_override]:
 		m.set_shader_parameter("sky_tex", _sky_vp.get_texture())
@@ -305,17 +300,14 @@ func _resize() -> void:
 
 
 func _place_clouds() -> void:
-	var half := _size.x / _size.y * 0.5
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
-		var t := _clouds[i]
-		var w: float = c[3]
-		var h := w * t.texture.get_height() / t.texture.get_width()
-		# Off one side, back on the other.
-		var edge := maxf(half, 0.9) + w * 0.5 + 0.06
-		var x := fposmod(float(c[1]) + _drift * DRIFT * float(c[2]) + edge, edge * 2.0) - edge
-		t.size = Vector2(w, h) * _size.y
-		t.position = Vector2(half + x - w * 0.5, EYE - float(c[2]) - h) * _size.y
+		var top := EYE - float(c[2]) / K
+		_clouds[i].position = Vector2(0.0, top * _size.y)
+		_clouds[i].size = Vector2(_size.x, (float(c[2]) - float(c[1])) / K * _size.y)
+		# Nearer bands pass faster.
+		var moved := _drift * BREEZE / (float(c[0]) * K * SPAN)
+		_clouds[i].material.set_shader_parameter("phase", fposmod(float(c[3]) - moved, 1.0))
 
 
 ## The light for this hour. "auto" crosses from one light to the next in the
