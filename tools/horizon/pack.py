@@ -1,7 +1,6 @@
 """Packs the Horizon bakes into the textures the wallpaper reads.
 
   python3 pack.py clouds <out dir> <raw>...   bands of cloud, farthest first (field.cpp)
-  python3 pack.py range <out dir> <raw>       mountains and hills (range.cpp)
   python3 pack.py noise <out dir>             the shared tiling noise
 """
 import sys
@@ -56,17 +55,6 @@ def clouds(out, raws):
         print(i, f"{high - bot * step:.4f}, {high - top * step:.4f}", a.shape)
 
 
-def mountains(out, raw):
-    a = np.fromfile(raw, np.float32).reshape(320, 3456, 8)
-    al = a[..., 3:4]
-    colour = spread(a[..., :4])
-    light = spread(np.concatenate([a[..., 4:7], al], -1))
-    dist = spread(np.concatenate([np.repeat(a[..., 7:8], 3, -1), al], -1))[..., :1]
-    colour[..., :3] = np.sqrt(np.clip(colour[..., :3], 0, 1))
-    save(f"{out}/range_colour.png", colour)
-    save(f"{out}/range_light.png", np.concatenate([light[..., :3], dist], -1))
-
-
 def fbm(n, fx, fy, octaves, gain, rng):
     """Tiling gradient noise."""
     y, x = np.mgrid[0:n, 0:n] / n
@@ -99,7 +87,5 @@ if __name__ == "__main__":
     kind, out = sys.argv[1], sys.argv[2]
     if kind == "clouds":
         clouds(out, sys.argv[3:])
-    elif kind == "range":
-        mountains(out, sys.argv[3])
     else:
         noise(out)

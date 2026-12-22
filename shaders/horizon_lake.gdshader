@@ -1,94 +1,182 @@
-// The lake: clear turquoise shallows over sand along the shore, deepening to
-// blue, under a gently rippled mirror of the sky, clouds and mountains.
+// The lake, as a body of water. Real waves roll through its surface; the sky,
+// clouds and island are mirrored in them; and where the eye looks down into
+// it, the light is followed under the surface: bent, coloured by the depth,
+// gathered by the waves into shafts and a dancing net on the sand.
 shader_type spatial;
-render_mode unshaded, cull_disabled, shadows_disabled, fog_disabled;
+render_mode unshaded, cull_disabled, shadows_disabled, fog_disabled, skip_vertex_transform;
 
 #include "res://shaders/horizon.gdshaderinc"
 
-uniform sampler2D sky_tex : filter_linear, repeat_disable;
+uniform sampler2D sky_tex : filter_linear_mipmap, repeat_disable;
+uniform sampler2D mirror_tex : filter_linear, repeat_disable; // the island, seen from under the lake
+uniform float px = 0.0007;      // one pixel, at distance 1
 
-varying vec3 wpos;
+// The mirror's window: the lowest view slope it holds, and how many.
+const float MIRROR_LOW = -0.02;
+const float MIRROR_TALL = 0.32;
 
-void vertex() {
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+varying vec2 flat_at;
+
+// Direction (across, ahead), wavelength and height in metres; how many pass
+// in a wrap of the clock (long waves run faster, as real ones do).
+const int WAVES = 6;
+const vec4 WAVE[6] = {vec4(0.35, -0.94, 11.0, 0.040), vec4(-0.42, -0.91, 6.7, 0.024), vec4(0.78, -0.62, 4.3, 0.015),
+	vec4(-0.80, -0.60, 2.9, 0.008), vec4(0.12, -0.99, 1.9, 0.005), vec4(0.62, 0.78, 1.25, 0.003)};
+const float PASSES[6] = {386.0, 494.0, 617.0, 751.0, 928.0, 1144.0};
+
+// Height, and slope across and ahead. Waves too fine for this distance
+// flatten out before they could shimmer.
+vec3 waves(vec2 p, float foot) {
+	// Swells never march in ranks: their crests wander, and the breeze
+	// ruffles some stretches more than others.
+	vec2 w = texture(hz_noise, p / 97.0 + vec2(hz_scroll(3.0), 0.0)).rg;
+	float ruffle = mix(0.45, 1.25, smoothstep(0.3, 0.7, w.x));
+	vec3 s = vec3(0.0);
+	for (int i = 0; i < WAVES; i++) {
+		float k = 6.2831853 / WAVE[i].z;
+		float a = dot(WAVE[i].xy, p) * k - 6.2831853 * hz_scroll(PASSES[i]) + (w.y - 0.5) * 9.0;
+		float amp = WAVE[i].w * ruffle * (1.0 - smoothstep(0.15, 0.5, foot / WAVE[i].z));
+		// Sharper crests over long, round troughs.
+		float c = sin(a);
+		s += vec3(c + 0.22 * (c * c - 0.5) * 2.0, WAVE[i].xy * k * cos(a) * (1.0 + 0.88 * c)) * amp;
+	}
+	return s;
 }
 
-// A sheet of ripples: height around zero, gone before it's too fine to draw.
-float sheet(vec2 p, vec2 size, vec2 tiles, float px) {
-	float fade = 1.0 - smoothstep(0.12, 0.6, px / (size.y * 0.13));
-	return (texture(hz_noise, p / size + vec2(hz_scroll(tiles.x), hz_scroll(tiles.y))).a - 0.5) * fade;
+void vertex() {
+	// Rows spaced evenly down the screen, from just below it to the horizon.
+	float down = mix(0.31, 0.0004, UV.y);
+	float d = HZ_CAM / down;
+	flat_at = vec2((UV.x - 0.5) * (hz_aspect * HZ_K + 0.12) * d, d);
+	float h = waves(flat_at, px * d * d / HZ_CAM).x;
+	// It lies still where it meets the land.
+	h *= smoothstep(0.0, 1.2, -hz_hill(flat_at));
+	VERTEX = (VIEW_MATRIX * vec4(flat_at.x, h, -d, 1.0)).xyz;
+}
+
+// Fine ripples: slope across and ahead from a sheet of noise.
+vec2 ripple(vec2 p, float size, vec2 tiles, float foot) {
+	float fade = 1.0 - smoothstep(0.02, 0.10, foot / size);
+	vec2 q = p / size + vec2(hz_scroll(tiles.x), hz_scroll(tiles.y));
+	float e = 0.006;
+	float h = texture(hz_noise, q).a;
+	return vec2(texture(hz_noise, q + vec2(e, 0.0)).a - h, texture(hz_noise, q + vec2(0.0, e)).a - h) * fade;
+}
+
+// Sunlight gathered by the waves overhead: bright threads, dark between.
+float net(vec2 q) {
+	float a = texture(hz_noise, q / 15.0 + vec2(hz_scroll(37.0), hz_scroll(23.0))).a;
+	float b = texture(hz_noise, q.yx / 18.0 - vec2(hz_scroll(29.0), hz_scroll(41.0))).a;
+	float t = 1.0 - smoothstep(0.0, 0.16, abs(a - b));
+	return t * t;
 }
 
 void fragment() {
-	float d = max(-wpos.z, 1.0);
-	vec2 p = vec2(wpos.x, d);
-	float down = HZ_CAM / d;                 // slope of the view ray
-	float px = d * d / HZ_CAM * HZ_K / 1440.0; // one pixel, front to back
-	float r1 = sheet(p, vec2(17.0, 8.0), vec2(-61.0, 74.0), px);
-	float r2 = sheet(p + 3.7, vec2(43.0, 19.0), vec2(29.0, 37.0), px);
-	float r3 = sheet(p.yx, vec2(9.0, 7.0), vec2(83.0, -47.0), px);
-	float breeze = smoothstep(0.42, 0.78, texture(hz_noise, vec2(p.x / 700.0 - hz_scroll(6.0), log(d) * 0.5)).r);
+	vec2 p = flat_at;
+	float d = p.y;
+	float foot = px * d * d / HZ_CAM; // one pixel on the water, front to back
 	float depth = max(-hz_hill(p), 0.0);
-	float calm = smoothstep(0.0, 1.2, depth);
-	float slope = (r1 * 0.5 + r2 * 0.6 + r3 * 0.35) * mix(0.05, 0.12, breeze) * mix(0.35, 1.0, calm);
+	float open = smoothstep(0.0, 1.2, depth);
+	vec3 wave = waves(p, foot);
+	vec2 slope = wave.yz * open;
+	slope += (ripple(p, 7.0, vec2(-61.0, 47.0), foot) + ripple(p.yx + 3.7, 4.3, vec2(83.0, 71.0), foot).yx) * mix(0.12, 0.28, open);
+	vec3 n = normalize(vec3(-slope.x, 1.0, slope.y));
+	vec3 view = normalize(vec3(p.x, -HZ_CAM, -d));
+	float facing = clamp(dot(-view, n), 0.0, 1.0);
+	float g = 1.0 - facing;
+	float fres = clamp(0.02 + 0.98 * g * g * g * g * g, 0.0, 1.0);
+	float shade = hz_cloud_shade(p);
 
-	// Several looks up and down the reflection stand in for the ripples too
-	// small to draw: a smooth, glassy smear instead of stripes.
-	float e = down + slope * (0.35 + down * 1.6);
-	float x = wpos.x / d + (r2 + r3 * 0.5) * 0.03 * down;
-	float spread = 0.005 + 0.085 * down + 0.02 * breeze;
+	// The mirror. Ripples too small to draw still blur it, more up and down
+	// than across, so a few looks are spread along the ripple.
+	vec3 r = reflect(view, n);
+	float ahead = max(-r.z, 0.05);
+	vec2 to = vec2(r.x, max(r.y, 0.004)) / ahead;
+	vec2 calm = vec2(p.x, HZ_CAM) / d;
+	// The island is near, so its image shifts less than the sky's.
+	vec2 land = mix(to, calm, clamp(d / 50.0, 0.0, 1.0));
+	// Tilt never shows a gap between the land and its image.
+	land.y = max(land.y, min(calm.y, 0.08));
+	float blur = 0.026 + 0.04 * smoothstep(0.0, 0.5, foot);
 	vec3 refl = vec3(0.0);
 	float total = 0.0;
-	for (int i = 0; i < 9; i++) {
-		float k = (float(i) - 3.5) / 5.0;
-		float w = exp(-k * k * 1.8);
-		// Each look also strays sideways, so peaks don't smear into columns.
-		float stray = (fract(float(i) * 0.618) - 0.5) * (0.002 + 0.05 * down);
-		vec2 uv = vec2(0.5 + (x + stray) / (hz_aspect * HZ_K), HZ_EYE - max(e + k * spread, 0.0015) / HZ_K);
-		refl += hz_linear(texture(sky_tex, clamp(uv, vec2(0.002), vec2(0.998))).rgb) * w;
-		total += w;
+	float hidden = 0.0;
+	for (int i = 0; i < 7; i++) {
+		float k = (float(i) - 3.0) / 3.0;
+		float wt = exp(-k * k * 1.6);
+		float up = max(to.y + k * blur, 0.004);
+		vec2 uv = vec2(0.5 + to.x / (hz_aspect * HZ_K), HZ_EYE - up / HZ_K);
+		vec3 c = hz_linear(textureLod(sky_tex, clamp(uv, vec2(0.002), vec2(0.998)), 1.0).rgb);
+		vec2 muv = vec2(0.5 + (land.x + k * 0.016) / (hz_aspect * HZ_K), 1.0 - (max(land.y + k * blur * 0.35, 0.078) - MIRROR_LOW) / MIRROR_TALL);
+		if (d < 60.0) {
+			vec4 m = texture(mirror_tex, clamp(muv, vec2(0.002), vec2(0.998)));
+			hidden += m.a * wt;
+			c = mix(c, hz_linear(m.rgb / max(m.a, 0.01)), m.a);
+		}
+		refl += c * wt;
+		total += wt;
 	}
 	refl /= total;
-	float c = clamp(down / sqrt(1.0 + down * down) + slope * 0.8, 0.0, 1.0);
-	float f = 1.0 - c;
-	float fres = clamp(0.04 + 0.96 * f * f * f * f, 0.0, 1.0);
+	hidden /= total;
 
-	// Under the surface: sand seen through water that takes the red first,
-	// with sunlight netted across it by the ripples.
-	vec2 q = p + vec2(r1 + r3, r2) * min(depth, 2.0) * 1.3;
-	float shade = hz_cloud_shade(p);
-	vec3 light = hz_sun * 0.8 * shade + hz_amb;
-	float n1 = texture(hz_noise, q / 11.0 + vec2(hz_scroll(37.0), hz_scroll(23.0))).a;
-	float n2 = texture(hz_noise, q / 13.0 - vec2(hz_scroll(29.0), hz_scroll(41.0))).a;
-	float net = 1.0 - smoothstep(0.0, 0.11, abs(n1 - n2));
-	net *= smoothstep(0.05, 0.5, depth) * (1.0 - smoothstep(1.2, 4.0, depth)) * (1.0 - smoothstep(0.1, 0.45, px));
-	vec3 bed = hz_sand(q, 0.10) * 1.1 * (light + hz_sun * net * 0.42 * shade * hz_mood.x);
-	// The way down to it is slanted, and longer the flatter the look.
-	float through = depth * 1.9;
-	vec3 clear = exp(-through * vec3(0.55, 0.05, 0.06));
-	vec3 body = mix(vec3(0.03, 0.47, 0.50), vec3(0.008, 0.13, 0.26), smoothstep(0.8, 9.0, depth)) * light;
-	vec3 col = mix(body, bed * clear, exp(-through * 0.34));
-	col = mix(hz_moonlit(col, 0.6), refl, fres * calm);
+	// Into the water: the ray bends down and is followed to the bed, taking
+	// up light scattered on the way. Red goes first, then the rest.
+	vec3 bent = refract(view, n, 0.752);
+	float fall = max(-bent.y, 0.3);
+	float path = min(depth / fall, 14.0);
+	// A low sun, or the moon, mostly glances off the top.
+	float enters = 1.0 - 0.5 * hz_mood.y - 0.4 * hz_mood.z;
+	vec3 light = hz_sun * shade + hz_amb * 0.9;
+	vec2 sun_lean = hz_sun_dir.xz / max(hz_sun_dir.y, 0.45) * 0.6;
+	const vec3 TAKES = vec3(0.46, 0.105, 0.070);
+	float beams = 0.55 * hz_mood.x + 0.4 * hz_mood.y + 0.12 * hz_mood.z;
+	vec3 body = vec3(0.0);
+	float sharp = 1.0 - smoothstep(0.08, 0.5, foot);
+	for (int i = 0; i < 7; i++) {
+		float t = (float(i) + 0.5) / 7.0 * path;
+		float z = t * fall;
+		vec2 at = p + vec2(bent.x, -bent.z) * t;
+		float shaft = net((at + vec2(sun_lean.x, -sun_lean.y) * z) * 0.8);
+		body += (hz_sun * enters * shade * mix(1.0, 0.38 + 2.9 * shaft, sharp * beams) + hz_amb * 0.9) * exp(-TAKES * (t + z * 0.9));
+	}
+	body *= vec3(0.006, 0.050, 0.068) * path / 7.0;
+	vec2 bed_at = p + vec2(bent.x, -bent.z) * path;
+	float bed_z = path * fall;
+	float ribs = texture(hz_noise, bed_at / vec2(17.0, 9.0) + (texture(hz_noise, bed_at / 31.0).rg - 0.5) * 0.25).a;
+	vec3 bed = hz_sand(bed_at, 0.0) * 1.35 * (0.82 + 0.36 * ribs);
+	float threads = net(bed_at + vec2(sun_lean.x, -sun_lean.y) * bed_z);
+	bed *= hz_sun * enters * shade * (0.55 + 1.35 * threads * sharp * (1.0 - 0.8 * hz_mood.z)) + hz_amb * 0.9;
+	vec3 under = bed * exp(-TAKES * (path + bed_z * 0.9)) + body;
+	// Low light shines through the thin tops of the waves.
+	float crest = smoothstep(0.02, 0.14, wave.x) * open * sharp;
+	under += vec3(0.02, 0.20, 0.19) * light * crest * (0.35 + 0.5 * hz_mood.y);
+	under = hz_moonlit(under, 0.55);
 
-	// Small waves lapping in: a thin, broken line of foam that comes and goes.
-	float wob = texture(hz_noise, p / 14.0).g * 2.4;
-	float lap = sin(6.2831853 * (hz_scroll(170.0) + wob) + depth * 13.0);
-	float foam = smoothstep(0.75, 1.0, lap) * exp(-depth * 6.5) * 0.6 + exp(-depth * 22.0) * 0.6;
-	foam *= smoothstep(0.2, 0.7, texture(hz_noise, p / 4.7 + hz_scroll(21.0)).g + 0.12);
-	col = mix(col, vec3(0.86, 0.92, 0.93) * light * 0.72, clamp(foam, 0.0, 0.8) * smoothstep(0.0, 0.012, depth));
+	vec3 col = mix(under, refl, fres);
 
-	// The low sun's (or moon's) path across the water.
-	float side = x - (hz_sun_uv.x - 0.5) * hz_aspect * HZ_K;
-	float path = exp(-hz_sq(side / (0.04 + down * 0.45)));
-	float r4 = sheet(p + 9.1, vec2(3.1, 1.5), vec2(-131.0, 97.0), px);
-	float r5 = sheet(p.yx * 1.3, vec2(1.9, 2.3), vec2(151.0, 109.0), px);
-	float glint = smoothstep(0.02, 0.42, r4 * 0.8 + r5 * 0.8 + (r1 + r2) * 0.45);
-	// Seen from above, close by, fewer facets catch it.
-	glint *= mix(1.0, 0.35, smoothstep(0.18, 0.5, down));
-	// Where facets are too fine to draw they blend into an even shimmer.
-	glint = mix(glint, 0.3, smoothstep(0.15, 0.5, px));
-	col += hz_sun * path * hz_orb * glint * (0.6 * hz_mood.y + 0.9 * hz_mood.z) * calm;
-	// By day, a scatter of sparkles.
-	col += hz_sun * smoothstep(0.36, 0.5, r4 + r5 * 0.9 + r2 * 0.4) * 0.15 * hz_mood.x * calm * shade;
+	// Lace along the beach, washing in and out.
+	float wob = texture(hz_noise, p / 23.0).g * 3.0;
+	float lap = 0.5 + 0.5 * sin(6.2831853 * (hz_scroll(150.0) + wob) + depth * 9.0);
+	float lace = texture(hz_noise, p / 5.0 + hz_scroll(17.0)).g;
+	float foam = exp(-depth * 7.0) * (0.35 + 0.65 * lap * lap) * smoothstep(0.25, 0.7, lace + 0.25 * lap);
+	col = mix(col, vec3(0.80, 0.86, 0.88) * light * 0.75, clamp(foam, 0.0, 0.85));
+
+	// The sun or moon broken up on the waves: true glints where a facet
+	// throws it at the eye, an even shimmer where facets are too fine.
+	vec2 aim = (hz_sun_uv - vec2(0.5, HZ_EYE)) * vec2(hz_aspect * HZ_K, -HZ_K);
+	float side = to.x - aim.x;
+	float across = exp(-hz_sq(side / (0.05 + 0.30 * HZ_CAM / d)));
+	vec2 fine = ripple(p + 1.3, 2.3, vec2(-131.0, 157.0), foot) + ripple(p.yx, 1.7, vec2(171.0, -113.0), foot);
+	float facet = smoothstep(0.03, 0.13, slope.y + fine.y * 0.9 + fine.x * 0.5);
+	facet = mix(facet, 0.22, smoothstep(0.03, 0.2, foot));
+	float low = hz_mood.y + 0.9 * hz_mood.z;
+	col += hz_sun * hz_orb * across * facet * low * 1.3 * open * (1.0 - hidden);
+	float spark = smoothstep(0.15, 0.30, slope.y + fine.y * 1.2 + fine.x) * exp(-hz_sq(side / 0.6));
+	col += hz_sun * spark * 0.8 * hz_mood.x * shade * open;
+
+	// Far out, water and air become one.
+	col = mix(col, hz_low, (1.0 - exp(-d * 0.0009)) * 0.85);
+	// The very edge is a wet sheen over sand, not a cut.
+	ALPHA = smoothstep(0.0, 0.05, depth + 0.012);
 	ALBEDO = hz_srgb(hz_tone(col));
 }
