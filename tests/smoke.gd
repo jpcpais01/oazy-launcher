@@ -284,6 +284,8 @@ func _logic_tests() -> void:
 	check(Terminal.profile_for({"ref": "app:{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell_ise.exe", "name": "Windows PowerShell ISE"}) == "-", "terminal: leaves the ISE alone")
 	check(Terminal.profile_for({"ref": "app:Chrome", "name": "Google Chrome"}) == "-", "terminal: leaves other apps alone")
 	check(Terminal.runs_shell("C:/Windows/System32/cmd.exe") and not Terminal.runs_shell("C:/Games/game.exe"), "terminal: shell library entries")
+	for f in WebApp.FRAME:
+		check(FileAccess.file_exists(WebApp.FRAME[f]), "window frame: packaged " + str(f))
 	var term_files := Terminal.files()
 	for f in term_files:
 		check(FileAccess.file_exists(str(term_files[f])), "terminal: packaged " + str(f))

@@ -1,5 +1,5 @@
 class_name WebApp
-## Oazy's own WebView2 apps (Browser, Terminal): a C# 5 program plus its HTML,
+## Oazy's own WebView2 apps: a C# 5 program plus its HTML,
 ## shipped inside the exe and compiled on first use with the csc.exe that
 ## comes with Windows, so Oazy stays a single exe.
 ##
@@ -8,6 +8,10 @@ class_name WebApp
 ## A new Oazy with changed files builds a new folder and cleans up old ones.
 ## `refs` are extra .NET Framework assemblies the program uses.
 
+const FRAME := {
+	"window_frame.cs": "res://native/window_frame.cs",
+	"ui/window_frame.js": "res://native/window_frame.js",
+}
 const WEBVIEW2 := {
 	"Microsoft.Web.WebView2.Core.dll": "res://native/browser/bin/Microsoft.Web.WebView2.Core.dll",
 	"WebView2Loader.dll": "res://native/browser/bin/WebView2Loader.dll",
@@ -23,6 +27,8 @@ const FONTS := {
 
 ## Returns {"exe": path} or {"error": text}. Safe to call from a worker thread.
 static func build(folder: String, exe_name: String, cs: String, icon: String, files: Dictionary, refs: Array = []) -> Dictionary:
+	files = files.duplicate()
+	files.merge(FRAME)
 	var hashes := PackedStringArray()
 	var blobs := {}
 	for f in files:
@@ -57,7 +63,7 @@ static func build(folder: String, exe_name: String, cs: String, icon: String, fi
 			"/r:" + w.call("Microsoft.Web.WebView2.Core.dll")]
 		for r in refs:
 			args.append("/r:" + str(r))
-		args.append_array(["/out:" + w.call(exe_name + ".tmp"), w.call(cs)])
+		args.append_array(["/out:" + w.call(exe_name + ".tmp"), w.call(cs), w.call("window_frame.cs")])
 		var code := OS.execute(csc, args, out, true)
 		if code == 0 and FileAccess.file_exists(dir.path_join(exe_name + ".tmp")):
 			DirAccess.rename_absolute(dir.path_join(exe_name + ".tmp"), exe)

@@ -42,7 +42,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 
 namespace OazyFiles
@@ -52,38 +51,10 @@ namespace OazyFiles
 		[DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
 		[DllImport("kernel32.dll")] public static extern bool TerminateProcess(IntPtr process, uint code);
 
-		[StructLayout(LayoutKind.Sequential)]
-		public struct RECT { public int Left, Top, Right, Bottom; }
-
-		[StructLayout(LayoutKind.Sequential)]
-		public struct MARGINS { public int Left, Right, Top, Bottom; }
-
-		[StructLayout(LayoutKind.Sequential)]
-		public struct MINMAXINFO { public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
-
-		[StructLayout(LayoutKind.Sequential)]
-		public struct NCCALCSIZE_PARAMS
-		{
-			public RECT r0, r1, r2;
-			public IntPtr pos;
-		}
-
-		[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
-		[DllImport("dwmapi.dll")] public static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref MARGINS m);
-		[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-		[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
-		[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetProp(IntPtr h, string name, IntPtr value);
-		[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
 		[DllImport("user32.dll")] public static extern bool ReleaseCapture();
-		[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
-		[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 		[DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
-		[DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
-		[DllImport("user32.dll")] public static extern int GetSystemMetricsForDpi(int index, uint dpi);
 		[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
 		[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-		[DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int index);
-		[DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr h, int index, IntPtr value);
 		[DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
 		[DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
 
@@ -1252,13 +1223,11 @@ namespace OazyFiles
 
 	// --- A window --------------------------------------------------------------------------
 
-	class FilesWindow : Form
+	class FilesWindow : OazyWindowFrame
 	{
-		const int WM_GETMINMAXINFO = 0x24, WM_NCCALCSIZE = 0x83, WM_NCHITTEST = 0x84, WM_DPICHANGED = 0x2E0, WM_MOVE = 0x3, WM_ACTIVATE = 0x6, WM_NCLBUTTONDOWN = 0xA1;
-		const int HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
 
 		CoreWebView2Controller view;
-		bool ready, glass, closing, nativeDrag, active;
+		bool ready, closing, nativeDrag, active;
 		readonly List<object> outbox = new List<object>();
 		readonly List<string> launches = new List<string>();
 		readonly Dictionary<int, Search> searches = new Dictionary<int, Search>();
@@ -1286,9 +1255,7 @@ namespace OazyFiles
 				r = bounds.Value;
 			else if (App.Windows.Count > 0)
 				r.Offset((int)(32 * scale * App.Windows.Count), (int)(32 * scale * App.Windows.Count));
-			Bounds = r;
-			if (maximized) StartMaximized(r);
-			MinimumSize = new Size((int)(560 * scale), (int)(360 * scale));
+			SetInitialBounds(r, maximized, new Size(560, 360), scale);
 			changeTimer = new System.Windows.Forms.Timer { Interval = 350 };
 			changeTimer.Tick += delegate
 			{
@@ -1297,359 +1264,42 @@ namespace OazyFiles
 			};
 		}
 
-		static float DpiScale()
-		{
-			using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, g.DpiX / 96f);
-		}
-
-		public float Scale_ { get { try { return Native.GetDpiForWindow(Handle) / 96f; } catch { return 1f; } } }
-
-		// --- Window frame (the same frame as Oazy Terminal's) -------------------------------
-
-		protected override CreateParams CreateParams
-		{
-			get
-			{
-				CreateParams cp = base.CreateParams;
-				cp.Style &= ~0x00C00000;
-				cp.Style |= 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000;
-				return cp;
-			}
-		}
-
-		protected override void OnHandleCreated(EventArgs e)
-		{
-			base.OnHandleCreated(e);
-			// Tells Oazy's shell this window draws its own title bar, so it leaves
-			// the caption colour alone (it would show as a dark strip on the glass).
-			Native.SetProp(Handle, "OazyGlass", new IntPtr(1));
-			int dark = 1;
-			Native.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
-			int round = 2;
-			Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
-			int acrylic = 3;
-			glass = Native.DwmSetWindowAttribute(Handle, 38, ref acrylic, 4) == 0;
-			if (!glass)
-			{
-				int mica = 1;
-				glass = Native.DwmSetWindowAttribute(Handle, 1029, ref mica, 4) == 0;
-			}
-			if (glass)
-			{
-				Native.MARGINS m = new Native.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-				Native.DwmExtendFrameIntoClientArea(Handle, ref m);
-			}
-			else BackColor = Color.FromArgb(10, 18, 24);
-			Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
-		}
-
 		protected override void OnShown(EventArgs e)
 		{
 			base.OnShown(e);
-			ApplyLook();
-			RefreshFrame();
-			BeginInvoke((Action)delegate { RefreshFrame(); KickFrame(); });
 			Init();
 		}
 
-		void RefreshFrame()
-		{
-			int color = unchecked((int)0xFFFFFFFF);
-			Native.DwmSetWindowAttribute(Handle, 35, ref color, 4);
-			long style = Native.GetWindowLongPtr(Handle, -16).ToInt64() & ~0x00C00000L;
-			Native.SetWindowLongPtr(Handle, -16, new IntPtr(style));
-			Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
-		}
-
-		int TopStrip { get { return Maximized ? 0 : Math.Max(1, (int)Math.Round(3 * Scale_)); } }
-
 		protected override void WndProc(ref Message m)
 		{
-			switch (m.Msg)
-			{
-				case WM_NCCALCSIZE:
-					if (m.WParam != IntPtr.Zero)
-					{
-						Native.NCCALCSIZE_PARAMS p = (Native.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(Native.NCCALCSIZE_PARAMS));
-						Native.RECT whole = p.r0;
-						int top = p.r0.Top;
-						base.WndProc(ref m);
-						p = (Native.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(Native.NCCALCSIZE_PARAMS));
-						// Maximized (by hand), no borders at all: the window is the work area.
-						if (zoomed) p.r0 = whole;
-						p.r0.Top = top;
-						if (Native.IsZoomed(m.HWnd))
-						{
-							Rectangle wa = Screen.FromHandle(m.HWnd).WorkingArea;
-							p.r0.Left = wa.Left;
-							p.r0.Top = wa.Top;
-							p.r0.Right = wa.Right;
-							p.r0.Bottom = wa.Bottom;
-						}
-						Marshal.StructureToPtr(p, m.LParam, false);
-						m.Result = IntPtr.Zero;
-						return;
-					}
-					break;
-				case WM_NCHITTEST:
-					base.WndProc(ref m);
-					if (m.Result.ToInt32() == HTCLIENT && !Maximized)
-					{
-						Point pt = PointToClient(new Point((short)(m.LParam.ToInt64() & 0xFFFF), (short)((m.LParam.ToInt64() >> 16) & 0xFFFF)));
-						int edge = (int)Math.Round(6 * Scale_);
-						if (pt.Y < edge)
-							m.Result = new IntPtr(pt.X < edge * 2 ? HTTOPLEFT : (pt.X > ClientSize.Width - edge * 2 ? HTTOPRIGHT : HTTOP));
-					}
-					return;
-				case WM_GETMINMAXINFO:
-					base.WndProc(ref m);
-					{
-						Screen sc = Screen.FromHandle(m.HWnd);
-						uint dpi = Native.GetDpiForWindow(m.HWnd);
-						int fx = Native.GetSystemMetricsForDpi(32, dpi) + Native.GetSystemMetricsForDpi(92, dpi);
-						int fy = Native.GetSystemMetricsForDpi(33, dpi) + Native.GetSystemMetricsForDpi(92, dpi);
-						Native.MINMAXINFO mm = (Native.MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(Native.MINMAXINFO));
-						Rectangle wa = sc.WorkingArea, mon = sc.Bounds;
-						mm.MaxPosition = new Point(wa.Left - mon.Left - fx, wa.Top - mon.Top - fy);
-						mm.MaxSize = new Point(wa.Width + fx * 2, wa.Height + fy * 2);
-						Marshal.StructureToPtr(mm, m.LParam, false);
-					}
-					return;
-				case WM_DPICHANGED:
-					Native.RECT r = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
-					if (zoomed) Place(WorkArea);
-					else Native.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, 0x0004 | 0x0010);
-					DoLayout();
-					m.Result = IntPtr.Zero;
-					return;
-				case 0x112: // WM_SYSCOMMAND: maximize, restore and move by hand
-					{
-						int sc = (int)(m.WParam.ToInt64() & 0xFFF0);
-						bool mouse = (m.WParam.ToInt64() & 0xF) == HTCAPTION, iconic = Native.IsIconic(Handle);
-						// A title double-click toggles; Win+Up only maximizes.
-						if (sc == 0xF030 && !iconic) { SetMaximized(mouse ? !zoomed : true); return; }
-						if (sc == 0xF120 && zoomed && !iconic) { SetMaximized(false); return; }
-						// Dragging the title (the page's own drag regions) of a maximized window.
-						if (sc == 0xF010 && mouse && zoomed) { WatchDrag(); return; }
-					}
-					break;
-				case 0x1A: // WM_SETTINGCHANGE: the work area moved (taskbar)
-					base.WndProc(ref m);
-					if (zoomed && m.WParam.ToInt64() == 0x2F) Place(WorkArea);
-					return;
-				case WM_MOVE:
-					base.WndProc(ref m);
-					if (view != null) try { view.NotifyParentWindowPositionChanged(); } catch { }
-					return;
-				case 0x86: // WM_NCACTIVATE
-					// Activating repaints the caption DWM keeps for the window; -1 skips
-					// that, so no dark title strip shows over the glass.
-					m.LParam = new IntPtr(-1);
-					base.WndProc(ref m);
-					return;
-				case WM_ACTIVATE:
-					base.WndProc(ref m);
-					// Activating lifts the window to the front too, so a click on the part of
-					// it showing behind another window (a maximized one under a smaller one)
-					// always brings it forward, whichever part of it took the click.
-					if ((m.WParam.ToInt64() & 0xFFFF) != 0 && WindowState != FormWindowState.Minimized)
-						Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-					active = (m.WParam.ToInt64() & 0xFFFF) != 0;
-					if (active)
-					{
-						App.LastActive = this;
-						FocusPage();
-					}
-					Post(Json.Obj("t", "active", "on", active));
-					return;
-			}
 			base.WndProc(ref m);
-		}
-
-		// --- Maximized ---------------------------------------------------------------------
-		// Oazy maximizes by hand: the window takes exactly the work area, flush on the
-		// taskbar, and stays a normal window to Windows. A real maximized window got a
-		// dark caption-high strip painted across its top by DWM and stopped short of the
-		// taskbar. Every way in (the button, a title double-click, Win+Up, snapping to the
-		// top, opening maximized) and out (the button, dragging the title, Win+arrows)
-		// comes through here.
-		bool zoomed, zooming;
-		Rectangle unzoomed, lastNormal;
-
-		public bool Maximized { get { return zoomed; } }
-
-		Rectangle WorkArea { get { return Screen.FromHandle(Handle).WorkingArea; } }
-
-		// Opening maximized: the window is made at the work area straight away, so it
-		// never shows at its own size first.
-		void StartMaximized(Rectangle normal)
-		{
-			unzoomed = normal;
-			zoomed = true;
-			Bounds = Screen.FromRectangle(normal).WorkingArea;
-		}
-
-		// Moves or sizes the window without it counting as the user's doing.
-		void Place(Rectangle r)
-		{
-			bool was = zooming;
-			zooming = true;
-			Bounds = r;
-			zooming = was;
-		}
-
-		// Square and without Windows' 1px outline while it fills the screen. The
-		// "OazyMax" mark tells Oazy's taskbar to dock under it as it would under a
-		// maximized window.
-		void ApplyLook()
-		{
-			if (!IsHandleCreated) return;
-			Native.SetProp(Handle, "OazyMax", new IntPtr(zoomed ? 1 : 0));
-			int corner = zoomed ? 1 : 2, border = zoomed ? unchecked((int)0xFFFFFFFE) : unchecked((int)0xFFFFFFFF);
-			Native.DwmSetWindowAttribute(Handle, 33, ref corner, 4);
-			Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
-		}
-
-		public void SetMaximized(bool on)
-		{
-			if (on == zoomed || !IsHandleCreated) return;
-			bool was = zooming;
-			zooming = true;
-			Rectangle from = WindowState == FormWindowState.Normal ? Bounds : lastNormal;
-			if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
-			if (on)
+			if (m.Msg != 0x6 || !IsHandleCreated) return; // WM_ACTIVATE
+			active = (m.WParam.ToInt64() & 0xFFFF) != 0;
+			if (active)
 			{
-				unzoomed = from.Width > 0 ? from : Bounds;
-				zoomed = true;
-				ApplyLook();
-				Bounds = WorkArea;
+				App.LastActive = this;
+				if (Foreground) FocusPage();
 			}
-			else
-			{
-				zoomed = false;
-				ApplyLook();
-				Bounds = unzoomed;
-			}
-			zooming = was;
-			KickFrame();
-			DoLayout();
-			Post(Json.Obj("t", "win", "max", Maximized));
+			Post(Json.Obj("t", "active", "on", active));
 		}
 
-		// Windows moved or sized a maximized window itself (Win+arrows, a snap layout):
-		// it isn't maximized any more.
-		void CheckZoom()
+		protected override void UpdateContent(bool min)
 		{
-			if (!zoomed || zooming || !IsHandleCreated || WindowState != FormWindowState.Normal || Bounds == WorkArea) return;
-			zoomed = false;
-			ApplyLook();
-			KickFrame();
-			DoLayout();
-			Post(Json.Obj("t", "win", "max", Maximized));
-		}
-
-		// DWM can keep a stale frame (the dark caption-high strip) until the frame is
-		// recalculated with a real size change: a 1px nudge and back does that.
-		void KickFrame()
-		{
-			if (!IsHandleCreated || WindowState == FormWindowState.Minimized) return;
-			bool was = zooming;
-			zooming = true;
-			Rectangle b = Bounds;
-			const uint flags = 0x0004 | 0x0010 | 0x0020 | 0x0200; // no z-order, no activate, frame changed
-			Native.SetWindowPos(Handle, IntPtr.Zero, b.X, b.Y, b.Width, b.Height + 1, flags);
-			Native.SetWindowPos(Handle, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, flags);
-			zooming = was;
-		}
-
-		// The last size and place as a plain window: a real maximize (snap) has
-		// already left it by the time Oazy takes over.
-		void NoteNormal()
-		{
-			if (IsHandleCreated && WindowState == FormWindowState.Normal && !zoomed && !zooming) lastNormal = Bounds;
-		}
-
-		protected override void OnLocationChanged(EventArgs e)
-		{
-			base.OnLocationChanged(e);
-			CheckZoom();
-			NoteNormal();
-		}
-
-		// Where the window goes back to, for saving.
-		Rectangle NormalBounds { get { return zoomed ? unzoomed : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds); } }
-
-		// Dragging the title of a maximized window brings it back to its own size
-		// under the pointer once the pointer moves, and keeps dragging; a click or
-		// double-click leaves it as it is.
-		System.Windows.Forms.Timer dragWatch;
-
-		void BeginDrag()
-		{
-			if (zoomed) { WatchDrag(); return; }
-			Native.ReleaseCapture();
-			Native.SendMessage(Handle, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);
-		}
-
-		void WatchDrag()
-		{
-			if (dragWatch == null)
-			{
-				dragWatch = new System.Windows.Forms.Timer { Interval = 15 };
-				dragWatch.Tick += delegate
-				{
-					if ((Control.MouseButtons & MouseButtons.Left) == 0 || !zoomed) { dragWatch.Stop(); return; }
-					Point c = Cursor.Position, from = (Point)dragWatch.Tag;
-					int slop = (int)Math.Round(6 * Scale_);
-					if (Math.Abs(c.X - from.X) < slop && Math.Abs(c.Y - from.Y) < slop) return;
-					dragWatch.Stop();
-					Rectangle full = Bounds, r = unzoomed;
-					double at = full.Width > 0 ? (double)(from.X - full.Left) / full.Width : 0.5;
-					SetMaximized(false);
-					Place(new Rectangle(c.X - (int)(r.Width * at), c.Y - (from.Y - full.Top), r.Width, r.Height));
-					Native.ReleaseCapture();
-					Native.SendMessage(Handle, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);
-				};
-			}
-			dragWatch.Tag = Cursor.Position;
-			dragWatch.Start();
-		}
-
-		// Recalculate the frame on every state change, in case DWM brings its
-		// caption strip back.
-		FormWindowState shownState = FormWindowState.Normal;
-
-		protected override void OnResize(EventArgs e)
-		{
-			base.OnResize(e);
-			bool min = WindowState == FormWindowState.Minimized;
-			CheckZoom();
-			NoteNormal();
-			if (WindowState == FormWindowState.Maximized && !zooming && IsHandleCreated)
-				BeginInvoke((Action)delegate { SetMaximized(true); });
-			if (WindowState != shownState && IsHandleCreated)
-			{
-				shownState = WindowState;
-				if (!min) BeginInvoke((Action)delegate { RefreshFrame(); KickFrame(); });
-			}
 			if (view != null) try { view.IsVisible = !min; } catch { }
 			if (!min) DoLayout();
 			Post(Json.Obj("t", "win", "max", Maximized));
 		}
 
+		protected override void OnMove(EventArgs e)
+		{
+			base.OnMove(e);
+			if (view != null) try { view.NotifyParentWindowPositionChanged(); } catch { }
+		}
+
 		void DoLayout()
 		{
 			if (view == null || !IsHandleCreated || WindowState == FormWindowState.Minimized) return;
-			Size cs = ClientSize;
-			int top = TopStrip;
-			try { view.Bounds = new Rectangle(0, top, cs.Width, Math.Max(0, cs.Height - top)); } catch { }
-		}
-
-		public void BringUp()
-		{
-			if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-			Native.SetForegroundWindow(Handle);
-			Activate();
+			try { view.Bounds = ClientRectangle; } catch { }
 		}
 
 		void FocusPage()
@@ -1764,6 +1414,8 @@ namespace OazyFiles
 				}, null);
 			});
 		}
+
+		public bool TestFrame { get { return view != null && view.Bounds == ClientRectangle; } }
 
 		public void Post(object msg)
 		{
@@ -1984,6 +1636,7 @@ namespace OazyFiles
 						}
 					}
 					break;
+				case "frameResize": BeginTopResize(); break;
 				case "drag":
 					BeginDrag();
 					break;
@@ -2204,7 +1857,7 @@ namespace OazyFiles
 			win = App.OpenWindow(root, r);
 		}
 
-		public void PageReady(FilesWindow w) { pageOk = true; Log("page ready"); Run(); }
+		public void PageReady(FilesWindow w) { pageOk = w.TestFrame; Log("page ready, covers client area=" + pageOk); Run(); }
 
 		public void FromPage(FilesWindow w, Dictionary<string, object> m)
 		{
@@ -2289,14 +1942,14 @@ namespace OazyFiles
 			await Task.Delay(1500);
 			Shot("files-max.png");
 			Rectangle wa = Screen.FromHandle(win.Handle).WorkingArea;
-			bool flush = win.Maximized && win.WindowState == FormWindowState.Normal && win.Bounds == wa;
+			bool flush = win.TestFrame && win.Maximized && win.WindowState == FormWindowState.Normal && win.Bounds == wa;
 			int diff = TopDiff("files-max.png");
 			Log("maximized " + win.Maximized + ", bounds " + win.Bounds + " vs work area " + wa + ", top vs strip " + diff);
 			win.SetMaximized(false);
 			await Task.Delay(1500);
 			Shot("files-restored.png");
 			int back = TopDiff("files-restored.png");
-			bool restored = !win.Maximized && win.Bounds == normal;
+			bool restored = win.TestFrame && !win.Maximized && win.Bounds == normal;
 			Log("restored to " + win.Bounds + " (was " + normal + "), top vs strip " + back);
 			glassOk = flush && restored && diff >= 0 && diff < 30 && back >= 0 && back < 30;
 			Finish();
