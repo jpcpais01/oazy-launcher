@@ -1402,6 +1402,7 @@ namespace OazyClaude
 		{
 			await Task.Delay(2500);
 			Shot("claude-home.png");
+			pageOk = win.TestCaption(dir, "claude-home.png", Log) && pageOk;
 			win.Post(Json.Obj("t", "test", "action", "send", "text", "Add a goodbye function next to greet in app.js"));
 			for (int i = 0; i < 40 && !permissionOk; i++) await Task.Delay(250);
 			await Task.Delay(900);

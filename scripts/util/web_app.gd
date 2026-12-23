@@ -9,6 +9,7 @@ class_name WebApp
 ## `refs` are extra .NET Framework assemblies the program uses.
 
 const FRAME := {
+	"ui/window_frame.css": "res://native/window_frame.css",
 	"window_frame.cs": "res://native/window_frame.cs",
 	"ui/window_frame.js": "res://native/window_frame.js",
 }

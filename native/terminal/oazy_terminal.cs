@@ -1294,6 +1294,7 @@ namespace OazyTerminal
 			colorOk = lastBuffer.Contains("ünïcødé");
 			Log("echo " + echoOk + ", unicode " + colorOk);
 			Shot("terminal-powershell.png");
+			pageOk = win.TestCaption(dir, "terminal-powershell.png", Log) && pageOk;
 			Rectangle normal = win.Bounds;
 			win.SetMaximized(true);
 			await Task.Delay(400);
@@ -1303,10 +1304,12 @@ namespace OazyTerminal
 			await Task.Delay(600);
 			bool flush = win.Maximized && win.Bounds == Screen.FromHandle(win.Handle).WorkingArea && win.TestFrame;
 			Shot("terminal-max.png");
+			pageOk = win.TestCaption(dir, "terminal-max.png", Log) && pageOk;
 			win.SetMaximized(false);
 			await Task.Delay(400);
 			bool restored = !win.Maximized && win.Bounds == normal && win.TestFrame;
 			Shot("terminal-restored.png");
+			pageOk = win.TestCaption(dir, "terminal-restored.png", Log) && pageOk;
 			Log("maximized after minimize=" + flush + " restored with full view=" + restored);
 			pageOk = pageOk && flush && restored;
 			// A split pane with Command Prompt, and a second tab.

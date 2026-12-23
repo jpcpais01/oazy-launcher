@@ -2780,7 +2780,7 @@ namespace OazyBrowser
 				win.TestShowPage(false);
 				await Task.Delay(600);
 				Shot("browser-backdrop.png");
-				glassOk = EvenGlass("browser-backdrop.png") && win.TestFrame;
+				glassOk = win.TestCaption(dir, "browser-newtab.png", Log) && EvenGlass("browser-backdrop.png") && win.TestFrame;
 				// Maximized (as Windows does it, e.g. Win+Up): Oazy takes over and the
 				// window fills exactly the work area, with even glass along the top.
 				Rectangle normal = win.Bounds;
@@ -2790,12 +2790,12 @@ namespace OazyBrowser
 				Rectangle wa = Screen.FromHandle(win.Handle).WorkingArea;
 				bool flush = win.Maximized && win.WindowState == FormWindowState.Normal && win.Bounds == wa;
 				Log("maximized " + win.Maximized + ", bounds " + win.Bounds + " vs work area " + wa);
-				glassOk = EvenGlass("browser-max.png") && flush && win.TestFrame && glassOk;
+				glassOk = win.TestCaption(dir, "browser-max.png", Log) && flush && win.TestFrame && glassOk;
 				win.SetMaximized(false);
 				await Task.Delay(1500);
 				Shot("browser-restored.png");
 				Log("restored to " + win.Bounds + " (was " + normal + ")");
-				glassOk = EvenGlass("browser-restored.png") && win.Bounds == normal && !win.Maximized && win.TestFrame && glassOk;
+				glassOk = win.TestCaption(dir, "browser-restored.png", Log) && win.Bounds == normal && !win.Maximized && win.TestFrame && glassOk;
 				win.TestShowChrome(true);
 				await Task.Delay(400);
 				Shot("browser-chrome-only.png");
@@ -2808,6 +2808,7 @@ namespace OazyBrowser
 				step = 3;
 				await Task.Delay(2500);
 				Shot("browser-page.png");
+				glassOk = win.TestCaption(dir, "browser-page.png", Log) && glassOk;
 				win.AddTab("https://example.com", true, -1);
 				await Task.Delay(2500);
 				win.TestOpenPanel("menu");
@@ -2834,6 +2835,7 @@ namespace OazyBrowser
 			{
 				await Task.Delay(1800);
 				Shot(appWin, "flow-app.png");
+				glassOk = appWin.TestCaption(dir, "flow-app.png", Log) && glassOk;
 				appWin.TestLook(false);
 				await Task.Delay(1800);
 				Shot(appWin, "flow-plain.png");

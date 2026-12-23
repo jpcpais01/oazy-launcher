@@ -14,8 +14,8 @@ body.solid { background: #0b141a; }
 		linear-gradient(180deg, rgba(4, 12, 17, 0.38), rgba(4, 12, 17, 0.22));
 }
 body.solid #top { background: linear-gradient(180deg, #0d1920, #0b151b); }
-body.inactive #strip, body.inactive #bar { opacity: 0.72; }
-#strip, #bar { transition: opacity 0.2s; }
+body.inactive #strip > *, body.inactive #bar { opacity: 0.72; }
+#strip > *, #bar { transition: opacity 0.2s; }
 
 .drag { app-region: drag; -webkit-app-region: drag; }
 

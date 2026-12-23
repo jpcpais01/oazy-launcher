@@ -1943,15 +1943,15 @@ namespace OazyFiles
 			Shot("files-max.png");
 			Rectangle wa = Screen.FromHandle(win.Handle).WorkingArea;
 			bool flush = win.TestFrame && win.Maximized && win.WindowState == FormWindowState.Normal && win.Bounds == wa;
-			int diff = TopDiff("files-max.png");
-			Log("maximized " + win.Maximized + ", bounds " + win.Bounds + " vs work area " + wa + ", top vs strip " + diff);
+			bool maxOk = win.TestCaption(dir, "files-max.png", Log);
+			Log("maximized " + win.Maximized + ", bounds " + win.Bounds + " vs work area " + wa);
 			win.SetMaximized(false);
 			await Task.Delay(1500);
 			Shot("files-restored.png");
-			int back = TopDiff("files-restored.png");
+			bool back = win.TestCaption(dir, "files-restored.png", Log);
 			bool restored = win.TestFrame && !win.Maximized && win.Bounds == normal;
-			Log("restored to " + win.Bounds + " (was " + normal + "), top vs strip " + back);
-			glassOk = flush && restored && diff >= 0 && diff < 30 && back >= 0 && back < 30;
+			Log("restored to " + win.Bounds + " (was " + normal + "), even title bar " + back);
+			glassOk = flush && restored && maxOk && back && win.TestCaption(dir, "files-home.png", Log);
 			Finish();
 		}
 
@@ -1960,23 +1960,6 @@ namespace OazyFiles
 			Log("message loop ended, exiting with " + ExitCode);
 			try { File.WriteAllLines(Path.Combine(dir, "files-selftest.log"), log.ToArray()); } catch { }
 			try { Directory.Delete(root, true); } catch { }
-		}
-
-		// How far the very top of the tab strip is from its lower part, in the
-		// empty space right of the tabs (-1 if the shot can't be read).
-		int TopDiff(string name)
-		{
-			try
-			{
-				using (Bitmap bmp = new Bitmap(Path.Combine(dir, name)))
-				{
-					int x = bmp.Width * 6 / 10, dy = 0;
-					float k = win.Scale_;
-					Color top = bmp.GetPixel(x, dy + (int)(8 * k)), low = bmp.GetPixel(x, dy + (int)(36 * k));
-					return Math.Abs(top.R - low.R) + Math.Abs(top.G - low.G) + Math.Abs(top.B - low.B);
-				}
-			}
-			catch (Exception e) { Log("glass check failed: " + e.Message); return -1; }
 		}
 
 		void Shot(string name)

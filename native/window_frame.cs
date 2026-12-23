@@ -399,6 +399,35 @@ abstract class OazyWindowFrame : Form
 		dragWatch.Start();
 	}
 
+	// Windows self-tests. Geometry alone misses a composited stripe, and a
+	// sample starting eight pixels down misses the entire affected area.
+	public bool TestCaption(string dir, string shot, Action<string> log)
+	{
+		try
+		{
+			using (Bitmap bmp = new Bitmap(System.IO.Path.Combine(dir, shot)))
+			{
+				int depth = (int)Math.Round(12 * Scale_);
+				int[] peaks = new int[7];
+				for (int i = 0; i < peaks.Length; i++)
+				{
+					int x = bmp.Width * (45 + i * 4) / 100;
+					Color reference = bmp.GetPixel(x, depth);
+					for (int y = 0; y < depth; y++)
+					{
+						Color c = bmp.GetPixel(x, y);
+						int delta = Math.Abs(c.R - reference.R) + Math.Abs(c.G - reference.G) + Math.Abs(c.B - reference.B);
+						peaks[i] = Math.Max(peaks[i], delta);
+					}
+				}
+				Array.Sort(peaks); // Ignore isolated icons, text or the mouse.
+				log(shot + " top-edge difference " + peaks[3]);
+				return peaks[3] < 30;
+			}
+		}
+		catch (Exception e) { log("title check failed: " + e.Message); return false; }
+	}
+
 	protected override void Dispose(bool disposing)
 	{
 		if (disposing && dragWatch != null) { dragWatch.Dispose(); dragWatch = null; }
