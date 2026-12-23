@@ -24,6 +24,11 @@ config/windows_native_icon="res://assets/icon.ico"
 
 [shader_globals]
 
+ocean_frame={
+"type": "sampler2D",
+"value": ""
+}
+
 sky_frame={
 "type": "sampler2D",
 "value": ""

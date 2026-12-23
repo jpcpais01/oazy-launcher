@@ -22,6 +22,7 @@ const STYLES := {
 	"bloom": ["Bloom", 5],
 	"shallows": ["Shallows", 6],
 	"horizon": ["Horizon", 9],
+	"ocean": ["Ocean", 10],
 }
 ## The music wallpaper's style (see Music); not one of the picked ones.
 const MUSIC_STYLE := 7

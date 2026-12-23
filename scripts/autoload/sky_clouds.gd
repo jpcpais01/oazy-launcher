@@ -1,5 +1,5 @@
 extends Node
-## Horizon (wallpaper style 9), drawn offscreen so the wallpaper itself, and
+## Horizon and Ocean, drawn offscreen so the wallpaper itself, and
 ## every glass panel that mirrors it, only read one finished picture.
 ##
 ## First the sky: clear air, stars, and three bands of drifting clouds. They
@@ -10,15 +10,17 @@ extends Node
 ## around it, whose waves mirror both. The island's reflection is its own
 ## small picture, taken by a second camera from under the water.
 ##
-## It's only built once something shows Horizon, and only runs while it does:
-## the desktop wallpaper, or a Horizon preview card in Settings (they call
-## hold/release).
+## Both cameras use the same sky and wave grid, with separate layers for
+## each water material. Only build and draw the views currently requested.
 
-const STYLE := 9
+const HORIZON := 9
+const OCEAN := 10
 const DIR := "res://assets/horizon/"
 ## Frames a second at most; eco effects go slower, with less grass.
 const FULL_HZ := 60.0
 const ECO_HZ := 24.0
+const PREVIEW_HZ := 12.0
+const PREVIEW_HEIGHT := 270.0
 const BLADES := 170000
 const ECO_BLADES := 70000
 ## The grass in the reflection, which the waves blur anyway.
@@ -39,6 +41,8 @@ const MIRROR_TALL := 0.32
 const LAND := 1
 const MIRRORED := 2
 const SCENE := 4
+const SKY := 8
+const SEA := 16
 
 const ISLAND := AABB(Vector3(-200, -20, -110), Vector3(400, 60, 90))
 
@@ -84,8 +88,14 @@ var _mirror_grass: MultiMeshInstance3D
 var _lake: MeshInstance3D
 ## Every material in the scene: they all share the hour's light.
 var _mats: Array[ShaderMaterial] = []
-var _holds := 0
-var _on := false
+var _ocean_vp: SubViewport
+var _ocean: MeshInstance3D
+var _water_grid: ArrayMesh
+var _previews := {HORIZON: 0, OCEAN: 0}
+var _desktop := -1
+var _preview_time := 1.0
+var _show_island := false
+var _show_ocean := false
 var _since := 1.0
 var _light_t := 0.0
 var _clock := 0.0
@@ -99,40 +109,43 @@ func _ready() -> void:
 	Settings.changed.connect(func(key: String, _v: Variant) -> void:
 		if key in ["wallpaper", "wallpaper_light", "effects"]:
 			_refresh()
-			if key == "effects":
-				_resize()
 	)
 	Music.toggled.connect(func(_on_: bool) -> void: _refresh())
 	_refresh()
 
 
-## A Horizon preview is showing: keep the scene running.
-func hold() -> void:
-	_holds += 1
-	_refresh()
-
-
-func release() -> void:
-	_holds = maxi(_holds - 1, 0)
+func preview(style: int, visible: bool) -> void:
+	_previews[style] += 1 if visible else -1
 	_refresh()
 
 
 func _refresh() -> void:
-	_on = _holds > 0 or (not Music.on and Wallpaper.style_index(str(Settings.get_value("wallpaper"))) == STYLE)
-	set_process(_on)
-	if _on:
-		if _vp == null:
-			_build()
-		_since = 1.0
-		_light()
+	_desktop = -1 if Music.on else Wallpaper.style_index(str(Settings.get_value("wallpaper")))
+	_show_island = _desktop == HORIZON or _previews[HORIZON] > 0
+	_show_ocean = _desktop == OCEAN or _previews[OCEAN] > 0
+	set_process(_show_island or _show_ocean)
+	if not is_processing():
+		return
+	if _sky_vp == null:
+		_build()
+	if _show_island and _lake == null:
+		_build_island()
+	if _show_ocean and _ocean == null:
+		_build_ocean()
+	_resize()
+	_light()
 
 
 func _process(delta: float) -> void:
-	if _holds == 0 and (Host.fullscreen_app or get_tree().root.mode == Window.MODE_MINIMIZED):
+	if Host.fullscreen_app or get_tree().root.mode == Window.MODE_MINIMIZED:
 		return
 	_since += delta
 	_light_t -= delta
-	if _since < 1.0 / (ECO_HZ if _eco() else FULL_HZ) - 0.002:
+	_preview_time += delta
+	var rate := ECO_HZ if _eco() else FULL_HZ
+	if _desktop not in [OCEAN, HORIZON]:
+		rate = PREVIEW_HZ
+	if _since < 1.0 / rate - 0.002:
 		return
 	# Never leap after a stall: the wind just carries on.
 	var step := minf(_since, 0.25)
@@ -146,8 +159,14 @@ func _process(delta: float) -> void:
 		m.set_shader_parameter("hz_t", _clock)
 	_place_clouds()
 	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	_mirror_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var update_preview := _preview_time >= 1.0 / PREVIEW_HZ - 0.002
+	if update_preview:
+		_preview_time = 0.0
+	if _show_island and (_desktop == HORIZON or update_preview):
+		_mirror_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _show_ocean and (_desktop == OCEAN or update_preview):
+		_ocean_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _eco() -> bool:
@@ -188,7 +207,7 @@ func _build() -> void:
 	_camera.position = Vector3(0, CAM, 0)
 	# Off-centre, not tilted, so eye level sits low and verticals stay true.
 	_camera.set_frustum(K, Vector2(0.0, (EYE - 0.5) * K), 1.0, 12000.0)
-	_camera.cull_mask = LAND | SCENE
+	_camera.cull_mask = LAND | SCENE | SKY
 	_camera.environment = Environment.new()
 	_camera.environment.background_mode = Environment.BG_COLOR
 	_vp.add_child(_camera)
@@ -197,8 +216,35 @@ func _build() -> void:
 	_back = MeshInstance3D.new()
 	_back.mesh = QuadMesh.new()
 	_back.position = Vector3(0, CAM, -11000)
-	_solid(_back, "horizon_back", SCENE)
+	_solid(_back, "horizon_back", SKY)
+	_back.material_override.set_shader_parameter("sky_tex", _sky_vp.get_texture())
+	_water_grid = _grid(150, 260, Rect2(0, 0, 1, 1))
 
+
+func _water(layer: int) -> MeshInstance3D:
+	var surface := MeshInstance3D.new()
+	surface.mesh = _water_grid
+	surface.custom_aabb = AABB(Vector3(-9000, -10, -9000), Vector3(18000, 20, 9010))
+	_solid(surface, "horizon_lake", layer)
+	surface.material_override.set_shader_parameter("sky_tex", _sky_vp.get_texture())
+	return surface
+
+
+func _build_ocean() -> void:
+	_ocean_vp = SubViewport.new()
+	_ocean_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_ocean_vp.world_3d = _vp.world_3d
+	add_child(_ocean_vp)
+	var camera := _camera.duplicate() as Camera3D
+	camera.cull_mask = SKY | SEA
+	_ocean_vp.add_child(camera)
+	camera.current = true
+	_ocean = _water(SEA)
+	_ocean.material_override.set_shader_parameter("ocean", true)
+	RenderingServer.global_shader_parameter_set("ocean_frame", _ocean_vp.get_texture())
+
+
+func _build_island() -> void:
 	_mirror_vp = SubViewport.new()
 	_mirror_vp.transparent_bg = true
 	_mirror_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -213,13 +259,8 @@ func _build() -> void:
 	_mirror_vp.add_child(_mirror_camera)
 	_mirror_camera.current = true
 
-	_lake = MeshInstance3D.new()
-	_lake.mesh = _grid(150, 260, Rect2(0, 0, 1, 1))
-	_lake.custom_aabb = AABB(Vector3(-9000, -10, -9000), Vector3(18000, 20, 9010))
-	_solid(_lake, "horizon_lake", SCENE)
+	_lake = _water(SCENE)
 	_lake.material_override.set_shader_parameter("mirror_tex", _mirror_vp.get_texture())
-	for m: ShaderMaterial in [_back.material_override, _lake.material_override]:
-		m.set_shader_parameter("sky_tex", _sky_vp.get_texture())
 	var hill := MeshInstance3D.new()
 	hill.mesh = _grid(190, 120, Rect2(0, 0, 1, 1))
 	hill.custom_aabb = ISLAND
@@ -227,7 +268,6 @@ func _build() -> void:
 	_grass = _lawn(BLADES, SCENE)
 	_mirror_grass = _lawn(MIRROR_BLADES, MIRRORED)
 	RenderingServer.global_shader_parameter_set("sky_frame", _vp.get_texture())
-	_resize()
 
 
 func _solid(node: GeometryInstance3D, shader: String, layer: int) -> void:
@@ -307,26 +347,38 @@ func _resize() -> void:
 		s = Vector2(1920, 1080)
 	if _eco():
 		s = (s * minf(1.0, minf(1600.0 / s.x, 900.0 / s.y))).round()
-	_size = s
+	# Keep the desktop at its chosen resolution. Small live cards share the
+	# same sky, but need only a fraction of the water and meadow pixels.
+	var preview := (s * minf(1.0, PREVIEW_HEIGHT / s.y)).round()
+	_size = s if _desktop in [HORIZON, OCEAN] else preview
 	var aspect := s.x / s.y
-	_vp.size = Vector2i(s)
-	_vp.msaa_3d = Viewport.MSAA_2X if _eco() else Viewport.MSAA_4X
-	_sky_vp.size = Vector2i(s)
-	_air.size = s
+	_sky_vp.size = Vector2i(_size)
+	_air.size = _size
 	(_back.mesh as QuadMesh).size = Vector2(aspect, 1.0) * K * 11000.0 * 2.0
-	var blades := ECO_BLADES if _eco() else BLADES
-	# Wider screens see more hill.
-	_grass.multimesh.visible_instance_count = blades
-	_grass.material_override.set_shader_parameter("blades", float(blades))
-	# The reflection at half size: the waves break it up.
-	var tall := maxf(s.y * 0.5 * MIRROR_TALL / K, 16.0)
-	_mirror_vp.size = Vector2i(int(tall * aspect * K / MIRROR_TALL), int(tall))
-	_mirror_grass.material_override.set_shader_parameter("px", K / s.y * 2.0)
-	for n: GeometryInstance3D in [_grass, _lake]:
-		n.material_override.set_shader_parameter("px", K / s.y)
+	if _show_ocean:
+		_ocean_vp.size = Vector2i(s if _desktop == OCEAN else preview)
+		_ocean.material_override.set_shader_parameter("px", K / _ocean_vp.size.y)
+	if _show_island:
+		var small := _desktop != HORIZON
+		_vp.size = Vector2i(preview if small else s)
+		_vp.msaa_3d = Viewport.MSAA_2X if small or _eco() else Viewport.MSAA_4X
+		var blades := ECO_BLADES if _eco() else BLADES
+		_set_blades(_grass, 16000 if small else blades)
+		_set_blades(_mirror_grass, 6000 if small else MIRROR_BLADES)
+		var tall := maxf(_vp.size.y * 0.5 * MIRROR_TALL / K, 16.0)
+		_mirror_vp.size = Vector2i(int(tall * aspect * K / MIRROR_TALL), int(tall))
+		_mirror_grass.material_override.set_shader_parameter("px", K / _vp.size.y * 2.0)
+		for n: GeometryInstance3D in [_grass, _lake]:
+			n.material_override.set_shader_parameter("px", K / _vp.size.y)
 	for m in _mats:
 		m.set_shader_parameter("hz_aspect", aspect)
 	_since = 1.0
+	_preview_time = 1.0
+
+
+func _set_blades(grass: MultiMeshInstance3D, count: int) -> void:
+	grass.multimesh.visible_instance_count = count
+	grass.material_override.set_shader_parameter("blades", float(count))
 
 
 func _place_clouds() -> void:

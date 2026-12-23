@@ -644,10 +644,10 @@ func _sync_swatches() -> void:
 
 ## Wallpaper styles, as live preview cards.
 func _wallpaper_rows(list: VBoxContainer) -> void:
-	_row(list, "Wallpaper", "Calm, slowly moving backgrounds, lit by the wallpaper light below.", "background animated style")
+	_row(list, "Wallpaper", "Calm, slowly moving backgrounds, lit by the wallpaper light below.", "background animated style horizon ocean clouds water")
 	var grid := GridContainer.new()
 	grid.name = "Wallpapers"
-	grid.columns = 4
+	grid.columns = 3
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
 	var pad := MarginContainer.new()

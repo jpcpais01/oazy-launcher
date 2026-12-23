@@ -9,6 +9,7 @@ render_mode unshaded, cull_disabled, shadows_disabled, fog_disabled, skip_vertex
 
 uniform sampler2D sky_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D mirror_tex : filter_linear, repeat_disable; // the island, seen from under the lake
+uniform bool ocean = false;
 uniform float px = 0.0007;      // one pixel, at distance 1
 
 // The mirror's window: the lowest view slope it holds, and how many.
@@ -50,7 +51,9 @@ void vertex() {
 	flat_at = vec2((UV.x - 0.5) * (hz_aspect * HZ_K + 0.12) * d, d);
 	float h = waves(flat_at, px * d * d / HZ_CAM).x;
 	// It lies still where it meets the land.
-	h *= smoothstep(0.0, 1.2, -hz_hill(flat_at));
+	if (!ocean) {
+		h *= smoothstep(0.0, 1.2, -hz_hill(flat_at));
+	}
 	VERTEX = (VIEW_MATRIX * vec4(flat_at.x, h, -d, 1.0)).xyz;
 }
 
@@ -75,7 +78,7 @@ void fragment() {
 	vec2 p = flat_at;
 	float d = p.y;
 	float foot = px * d * d / HZ_CAM; // one pixel on the water, front to back
-	float depth = max(-hz_hill(p), 0.0);
+	float depth = ocean ? 100.0 : max(-hz_hill(p), 0.0);
 	float open = smoothstep(0.0, 1.2, depth);
 	vec3 wave = waves(p, foot);
 	vec2 slope = wave.yz * open;
@@ -108,7 +111,7 @@ void fragment() {
 		vec2 uv = vec2(0.5 + to.x / (hz_aspect * HZ_K), HZ_EYE - up / HZ_K);
 		vec3 c = hz_linear(textureLod(sky_tex, clamp(uv, vec2(0.002), vec2(0.998)), 1.0).rgb);
 		vec2 muv = vec2(0.5 + (land.x + k * 0.016) / (hz_aspect * HZ_K), 1.0 - (max(land.y + k * blur * 0.35, 0.078) - MIRROR_LOW) / MIRROR_TALL);
-		if (d < 60.0) {
+		if (!ocean && d < 60.0) {
 			vec4 m = texture(mirror_tex, clamp(muv, vec2(0.002), vec2(0.998)));
 			hidden += m.a * wt;
 			c = mix(c, hz_linear(m.rgb / max(m.a, 0.01)), m.a);
@@ -140,13 +143,16 @@ void fragment() {
 		body += (hz_sun * enters * shade * mix(1.0, 0.38 + 2.9 * shaft, sharp * beams) + hz_amb * 0.9) * exp(-TAKES * (t + z * 0.9));
 	}
 	body *= vec3(0.006, 0.050, 0.068) * path / 7.0;
-	vec2 bed_at = p + vec2(bent.x, -bent.z) * path;
-	float bed_z = path * fall;
-	float ribs = texture(hz_noise, bed_at / vec2(17.0, 9.0) + (texture(hz_noise, bed_at / 31.0).rg - 0.5) * 0.25).a;
-	vec3 bed = hz_sand(bed_at, 0.0) * 1.35 * (0.82 + 0.36 * ribs);
-	float threads = net(bed_at + vec2(sun_lean.x, -sun_lean.y) * bed_z);
-	bed *= hz_sun * enters * shade * (0.55 + 1.35 * threads * sharp * (1.0 - 0.8 * hz_mood.z)) + hz_amb * 0.9;
-	vec3 under = bed * exp(-TAKES * (path + bed_z * 0.9)) + body;
+	vec3 under = body;
+	if (!ocean) {
+		vec2 bed_at = p + vec2(bent.x, -bent.z) * path;
+		float bed_z = path * fall;
+		float ribs = texture(hz_noise, bed_at / vec2(17.0, 9.0) + (texture(hz_noise, bed_at / 31.0).rg - 0.5) * 0.25).a;
+		vec3 bed = hz_sand(bed_at, 0.0) * 1.35 * (0.82 + 0.36 * ribs);
+		float threads = net(bed_at + vec2(sun_lean.x, -sun_lean.y) * bed_z);
+		bed *= hz_sun * enters * shade * (0.55 + 1.35 * threads * sharp * (1.0 - 0.8 * hz_mood.z)) + hz_amb * 0.9;
+		under += bed * exp(-TAKES * (path + bed_z * 0.9));
+	}
 	// Low light shines through the thin tops of the waves.
 	float crest = smoothstep(0.02, 0.14, wave.x) * open * sharp;
 	under += vec3(0.02, 0.20, 0.19) * light * crest * (0.35 + 0.5 * hz_mood.y);
@@ -154,12 +160,14 @@ void fragment() {
 
 	vec3 col = mix(under, refl, fres);
 
-	// Lace along the beach, washing in and out.
-	float wob = texture(hz_noise, p / 23.0).g * 3.0;
-	float lap = 0.5 + 0.5 * sin(6.2831853 * (hz_scroll(150.0) + wob) + depth * 9.0);
-	float lace = texture(hz_noise, p / 5.0 + hz_scroll(17.0)).g;
-	float foam = exp(-depth * 7.0) * (0.35 + 0.65 * lap * lap) * smoothstep(0.25, 0.7, lace + 0.25 * lap);
-	col = mix(col, vec3(0.80, 0.86, 0.88) * light * 0.75, clamp(foam, 0.0, 0.85));
+	if (!ocean) {
+		// Lace along the beach, washing in and out.
+		float wob = texture(hz_noise, p / 23.0).g * 3.0;
+		float lap = 0.5 + 0.5 * sin(6.2831853 * (hz_scroll(150.0) + wob) + depth * 9.0);
+		float lace = texture(hz_noise, p / 5.0 + hz_scroll(17.0)).g;
+		float foam = exp(-depth * 7.0) * (0.35 + 0.65 * lap * lap) * smoothstep(0.25, 0.7, lace + 0.25 * lap);
+		col = mix(col, vec3(0.80, 0.86, 0.88) * light * 0.75, clamp(foam, 0.0, 0.85));
+	}
 
 	// The sun or moon broken up on the waves: true glints where a facet
 	// throws it at the eye, an even shimmer where facets are too fine.

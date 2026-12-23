@@ -18,6 +18,7 @@
 //             under fireworks (see party.gdshaderinc)
 //   9 Horizon a deep, clean sky with sunlit clouds drifting over a green hill
 //             and a lake that mirrors them (see sky.gdshaderinc)
+//  10 Ocean   the same sky above unbroken open water
 //
 // Motion is built from whole cycles per hour. Godot's TIME wraps every hour,
 // and this way the wrap lands exactly where it started, so nothing ever jumps.
@@ -492,8 +493,8 @@ vec3 wall_style_color(int style, vec2 uv, float ph) {
 		return wall_music(uv, ph);
 	} else if (style == 8) {
 		return wall_party(uv, ph);
-	} else if (style == 9) {
-		return wall_sky(uv, ph);
+	} else if (style == 9 || style == 10) {
+		return wall_sky(uv, style == 10);
 	} else if (style == 1) {
 		return wall_aurora(uv, ph);
 	} else if (style == 2) {

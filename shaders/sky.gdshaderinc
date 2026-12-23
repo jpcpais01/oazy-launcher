@@ -1,13 +1,11 @@
-// Wallpaper style 9, Horizon: a round green island in a clear lake, under
-// rows of sunlit clouds. A nod to the old rolling-hill desktop.
-//
-// The SkyClouds autoload draws the whole scene offscreen (sky and clouds,
-// then the island, its grass and the lake in 3D); the wallpaper and every glass
-// panel that mirrors it just read the finished picture.
+// Horizon and Ocean share the moving sky. Separate frames let both
+// settings cards and the desktop crossfade show the correct water.
+global uniform sampler2D ocean_frame : filter_linear, repeat_disable;
 global uniform sampler2D sky_frame : filter_linear, repeat_disable;
 
-vec3 wall_sky(vec2 uv, float ph) {
-	vec3 col = texture(sky_frame, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+vec3 wall_sky(vec2 uv, bool ocean) {
+	vec2 at = clamp(uv, vec2(0.0), vec2(1.0));
+	vec3 col = ocean ? texture(ocean_frame, at).rgb : texture(sky_frame, at).rgb;
 	// A soft, wide shade behind the clock and date keeps white type legible
 	// when a bright cloud drifts past.
 	vec2 sc = (uv - vec2(0.13, 0.22)) / vec2(0.3, 0.26);

@@ -10,6 +10,7 @@ var style_id := ""
 var chosen := false: set = set_chosen
 var _mat: ShaderMaterial
 var _name: Label
+var _previewing := false
 
 
 static func make(id: String) -> WallpaperCard:
@@ -75,12 +76,22 @@ func _ready() -> void:
 	)
 	chosen = str(Settings.get_value("wallpaper")) == style_id
 	sync_look()
-	# Horizon's clouds come from an offscreen pass; keep it running while
-	# this preview is around.
-	if Wallpaper.style_index(style_id) == SkyClouds.STYLE:
-		SkyClouds.hold()
-		tree_entered.connect(SkyClouds.hold)
-		tree_exiting.connect(SkyClouds.release)
+	var style := Wallpaper.style_index(style_id)
+	if style in [SkyClouds.HORIZON, SkyClouds.OCEAN]:
+		visibility_changed.connect(_sync_preview)
+		tree_entered.connect(_sync_preview)
+		tree_exiting.connect(_set_preview.bind(false))
+		_sync_preview()
+
+
+func _sync_preview() -> void:
+	_set_preview(is_visible_in_tree())
+
+
+func _set_preview(on: bool) -> void:
+	if _previewing != on:
+		_previewing = on
+		SkyClouds.preview(Wallpaper.style_index(style_id), on)
 
 
 func set_chosen(v: bool) -> void:

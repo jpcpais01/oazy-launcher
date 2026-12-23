@@ -113,13 +113,13 @@ func _ready() -> void:
 		await _avatar(main)
 		get_tree().quit()
 		return
-	if OS.get_environment("OAZY_SHOTS_ONLY") == "horizon":
-		# Dev runs: the desktop over Horizon, at each hour.
-		Settings.set_value("wallpaper", "horizon")
-		for light in ["day", "dusk", "night"]:
+	var scene_style := OS.get_environment("OAZY_SHOTS_ONLY")
+	if scene_style in ["horizon", "ocean"]:
+		Settings.set_value("wallpaper", scene_style)
+		for light in ["day", "dusk", "night", "dawn"]:
 			Settings.set_value("wallpaper_light", light)
 			await _wait(1.5)
-			await shot("01h-desktop-horizon-" + light)
+			await shot("01h-desktop-" + scene_style + "-" + light)
 		get_tree().quit()
 		return
 	if OS.get_environment("OAZY_SHOTS_ONLY") == "notepad":
