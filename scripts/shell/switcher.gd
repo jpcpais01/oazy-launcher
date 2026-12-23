@@ -75,6 +75,7 @@ var _info_tween: Tween
 
 
 func _ready() -> void:
+	Host.windows_changed.connect(_sync_windows)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	visible = false
@@ -213,12 +214,58 @@ func commit() -> void:
 			# focus state can lag, so the companion always lifts the layer.
 			_lift.call_deferred(Shell.hwnd_of(win), _serial)
 	elif _still_open(e):
-		Host.focus(int(e["hwnd"]))
+		Host.focus(int(e.hwnd), int(e.pid))
 
 
 func _still_open(e: Dictionary) -> bool:
-	var w := Host.get_window_info(int(e.hwnd))
-	return not w.is_empty() and int(w.get("pid", 0)) == int(e.pid)
+	return Host.matches_window(e.hwnd, e.pid)
+
+
+## Preserve the order and selection for the duration of a switch. Remove
+## closed windows in place, even when one closes before the stack appears.
+func _sync_windows() -> void:
+	if not is_open:
+		return
+	var changed := false
+	for i in range(_entries.size() - 1, -1, -1):
+		var e := _entries[i]
+		if not e.has("hwnd"):
+			continue
+		var w := Host.get_window_info(e.hwnd)
+		if w.is_empty() or w.pid != e.pid:
+			_remove_entry(i)
+			changed = true
+			continue
+		if e.title != w.title:
+			e.title = w.title
+			if i == selected:
+				_sync_info(false)
+		if e.min != w.min:
+			e.min = w.min
+			if i < _cards.size():
+				var c: Dictionary = _cards[i]
+				c.live = not w.min and Host.available and not Host.mocked
+				if c.glyph != null:
+					c.glyph.queue_free()
+					c.glyph = null
+					c.entry = e
+			changed = true
+	if _entries.is_empty():
+		_close(false)
+	elif changed:
+		_select(selected, false)
+
+
+func _remove_entry(index: int) -> void:
+	_entries.remove_at(index)
+	if index < _cards.size():
+		var c: Dictionary = _cards[index]
+		_cards.remove_at(index)
+		_order.clear()
+		_retire(c)
+	if index < selected:
+		selected -= 1
+	selected = clampi(selected, 0, maxi(0, _entries.size() - 1))
 
 
 func _lift(hwnd: int, serial: int) -> void:
@@ -243,13 +290,8 @@ func close_selected() -> void:
 		if is_instance_valid(e.shell):
 			e.shell.close()
 	elif _still_open(e):
-		Host.close_window(int(e["hwnd"]))
-	_entries.remove_at(selected)
-	if selected < _cards.size():
-		var c: Dictionary = _cards[selected]
-		_cards.remove_at(selected)
-		_order.clear()
-		_retire(c)
+		Host.close_window(int(e.hwnd), int(e.pid))
+	_remove_entry(selected)
 	if _entries.is_empty():
 		_close(false)
 		return
@@ -393,10 +435,10 @@ func _make_card(i: int) -> Dictionary:
 	mat.set_shader_parameter("fill", Color(0.075, 0.082, 0.095))
 	node.material = mat
 	_stage.add_child(node)
-	var live: bool = Host.available and e.has("hwnd") and not bool(e["min"])
+	var live: bool = Host.available and not Host.mocked and e.has("hwnd") and not bool(e["min"])
 	var c := {"node": node, "mat": mat, "slot": 0.0, "goal": 0, "exit": false, "hot": 0.0, "hover": 0.0,
 		"over": false, "size": _box, "hinv": Basis.IDENTITY, "live": live, "hwnd": int(e.get("hwnd", 0)),
-		"entry": e, "has_pic": false, "glyph": null, "busy": false, "since": 0.0, "failed": false}
+		"entry": e, "pid": int(e.get("pid", 0)), "has_pic": false, "glyph": null, "busy": false, "since": 0.0, "failed": false}
 	return c
 
 
@@ -408,7 +450,7 @@ func _load_preview(c: Dictionary) -> void:
 	var cached: Texture2D
 	if e.has("shell") and is_instance_valid(e.shell):
 		var win: ShellWindow = e.shell
-		if not win.minimized and win.is_visible_in_tree() and DisplayServer.get_name() != "headless" and _frame == null:
+		if _frame == null and win.can_snapshot():
 			_frame = win.get_viewport().get_texture().get_image()
 		cached = win.snapshot(_frame)
 	elif e.has("assistant"):
@@ -697,7 +739,7 @@ func _place(c: Dictionary) -> void:
 
 ## Asks the companion for a fresh picture of a card's window.
 func _request_shot(c: Dictionary) -> void:
-	if not bool(c["live"]) or bool(c["busy"]) or not Host.available:
+	if not c.live or c.busy or not Host.can_capture(c.hwnd) or not Host.matches_window(c.hwnd, c.pid):
 		return
 	c["busy"] = true
 	c["since"] = 0.0
@@ -705,7 +747,7 @@ func _request_shot(c: Dictionary) -> void:
 	Host.capture(int(c["hwnd"]), px, func(tex: ImageTexture) -> void:
 		c["busy"] = false
 		c["failed"] = tex == null
-		if tex and _cards.has(c):
+		if tex and is_open and _cards.has(c) and Host.matches_window(c.hwnd, c.pid):
 			_set_pic(c, tex)
 	)
 
@@ -717,7 +759,7 @@ func _set_pic(c: Dictionary, tex: Texture2D) -> void:
 	if src.x <= 0.0 or src.y <= 0.0:
 		return
 	var k := minf(_box.x / src.x, _box.y / src.y)
-	c["size"] = (src * k).floor()
+	c["size"] = (src * k).floor().max(Vector2.ONE)
 	c["has_pic"] = true
 	var mat: ShaderMaterial = c["mat"]
 	mat.set_shader_parameter("pic", tex)

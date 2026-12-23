@@ -691,6 +691,7 @@ func _ui_tests() -> void:
 		Settings.set_value("taskbar_order", [])
 		bar.rebuild()
 	if chrome:
+		await _preview_tests(main, chrome)
 		main.preview.show_for(chrome)
 		await _wait(0.3)
 		check(main.preview.is_showing(), "taskbar: hover preview opens")
@@ -1151,6 +1152,7 @@ func _host_tests() -> void:
 	check(got.has("wifi") and got["wifi"].get("ok", false) and got["wifi"].has("ethernet"), "host: network status (%s)" % str(got.get("wifi", {})))
 	await _wallet_test()
 	await _capture_test()
+	await _browser_picture_test()
 	await _procs_test()
 	await _media_test()
 	check(Host.available, "host: still running after the checks")
@@ -1242,6 +1244,106 @@ func _procs_test() -> void:
 	check(not OS.is_process_running(pid), "procs: ping is gone")
 
 
+func _preview_tests(main: Node, chrome: TaskbarButton) -> void:
+	var preview: TaskPreview = main.preview
+	var original := Host.windows.duplicate(true)
+	var group := original.duplicate(true)
+	for i in 5:
+		var w: Dictionary = group[0].duplicate()
+		w.hwnd = 200 + i
+		w.pid = 500 + i
+		group.append(w)
+	Host.set_mock_windows(group, 101)
+	main.taskbar.rebuild()
+	var img := Image.create(80, 160, false, Image.FORMAT_RGBA8)
+	img.fill(Color.TEAL)
+	var tex := ImageTexture.create_from_image(img)
+	Host.remember_picture(101, 0, tex)
+	preview.show_for(chrome)
+	await _wait(0.3)
+	var slot: Panel = preview._slots[0].slot
+	var pic := slot.get_child(0) as TextureRect
+	check(pic != null and pic.texture == tex and pic.size.y == pic.size.x * 2.0, "previews: active window uses its picture and preserves portrait proportions")
+	check(preview._slots[1].slot.get_child(0) is CenterContainer, "previews: missing picture has an app icon")
+	check(preview._pages() > 1 and preview.target_rect.end.x <= Shell.view_size().x, "previews: large groups fit the screen")
+	var serial := preview._serial
+	group[0].title = "Renamed"
+	Host.set_mock_windows(group, 101)
+	main.taskbar.rebuild()
+	check(preview._serial == serial and preview._slots[0].label.text == "Renamed", "previews: title changes preserve the current image")
+	preview._turn(-1)
+	await _wait(0.3)
+	check(preview._slots.back().hwnd == 204, "previews: can reach the last window beyond the first four")
+	Host.set_mock_windows(original, 101)
+	main.taskbar.rebuild()
+	await _wait(0.3)
+	check(preview._page == 0 and preview._slots.size() == 2, "previews: removal returns to a valid page")
+	preview.hide_preview()
+	check(not preview.is_processing(), "previews: closing stops refreshes")
+	main.switcher.open()
+	await _wait(0.3)
+	var first := Host.windows[0]
+	var target: int = main.switcher._entries[main.switcher.selected].hwnd
+	Host.set_mock_windows(original.slice(1), 102)
+	check(main.switcher._entries.size() == 2 and main.switcher._cards.size() == 2 and main.switcher._entries[main.switcher.selected].hwnd == target, "switcher: externally closed windows disappear without changing selection")
+	main.switcher.cancel()
+	Host.set_mock_windows(original, 101)
+	Host.remember_picture(first.hwnd, first.pid, tex)
+	var reused := original.duplicate(true)
+	reused[0].pid = 9999
+	Host.set_mock_windows(reused, 101)
+	Host.remember_picture(first.hwnd, first.pid, tex)
+	check(Host.picture_of(101) == null, "previews: a reused handle rejects stale pictures and delayed replies")
+	Host.set_mock_windows(original, 101)
+	main.taskbar.rebuild()
+	await _wait(0.3)
+
+
+## PrintWindow can succeed while returning only the frame around an empty
+## Chromium surface. Check both halves of a known local page on Windows.
+func _browser_picture_test() -> void:
+	var built := Browser.build()
+	if not built.has("exe"):
+		check(false, "capture: browser build")
+		return
+	var page := "<title>Preview check</title><body style='background:linear-gradient(to right,#e53058 50%,#14c995 50%)'>"
+	var url := "data:text/html;base64," + Marshalls.utf8_to_base64(page)
+	var profile := ProjectSettings.globalize_path("user://smoke/preview-%d" % OS.get_process_id())
+	var pid := OS.create_process(built.exe, ["--data", profile, "--new-window", url])
+	check(pid > 0, "capture: isolated WebView2 window starts")
+	if pid <= 0:
+		return
+	var hwnd := 0
+	var matched := false
+	var path := Host._transfer_path("smoke-%d" % pid)
+	var deadline := Time.get_ticks_msec() + 20000
+	while not matched and Time.get_ticks_msec() < deadline and OS.is_process_running(pid):
+		await _wait(0.5)
+		for w in Host.windows:
+			if int(w.pid) == pid:
+				hwnd = int(w.hwnd)
+				break
+		if hwnd == 0:
+			Host.refresh()
+			continue
+		var got := {}
+		Host.request(["capture", hwnd, 456, 264, path.replace("/", "\\"), pid], func(d: Dictionary) -> void: got["reply"] = d)
+		while not got.has("reply") and Time.get_ticks_msec() < deadline:
+			await _wait(0.05)
+		var img := Host._take_picture(path, got.get("reply", {}), hwnd, pid)
+		if img == null:
+			continue
+		var left := img.get_pixel(int(img.get_width() * 0.25), int(img.get_height() * 0.6))
+		var right := img.get_pixel(int(img.get_width() * 0.75), int(img.get_height() * 0.6))
+		matched = left.r > 0.65 and left.g < 0.4 and right.g > 0.55 and right.r < 0.35
+	check(matched, "capture: preview contains actual Chromium page content")
+	if hwnd:
+		Host.close_window(hwnd, pid)
+	await _wait(0.7)
+	if OS.is_process_running(pid):
+		OS.kill(pid)
+
+
 ## Opens a real Notepad and takes the picture the Alt+Tab switcher would show.
 func _capture_test() -> void:
 	var pid := OS.create_process("notepad.exe", [])
@@ -1271,7 +1373,26 @@ func _capture_test() -> void:
 			waited += 0.1
 		var tex: ImageTexture = got.get("tex")
 		check(tex != null and tex.get_width() > 32 and tex.get_height() > 32, "capture: takes a picture of a real window (not blank)")
-		check(Host.captures.has(hwnd), "capture: keeps the last picture")
+		check(Host.picture_of(hwnd) != null, "capture: keeps the last picture")
+		# Exercise the real hover card starting with an empty cache.
+		var info := Host.get_window_info(hwnd)
+		if not info.is_empty():
+			var btn := TaskbarButton.new().setup("win:notepad", {"name": "Notepad"})
+			btn.windows.append(info)
+			var preview := TaskPreview.new()
+			add_child(btn)
+			add_child(preview)
+			Host._drop_picture(hwnd)
+			preview.show_for(btn)
+			waited = 0.0
+			while waited < 6.0 and not (preview._slots[0].slot.get_child(0) is TextureRect):
+				await _wait(0.1)
+				waited += 0.1
+			var picture := preview._slots[0].slot.get_child(0) as TextureRect
+			check(picture != null and picture.texture.get_width() > 32 and picture.size.x <= TaskPreview.THUMB.x, "capture: taskbar replaces the icon with a real fitted Notepad picture")
+			preview.hide_preview()
+			btn.queue_free()
+			preview.queue_free()
 		# The companion keeps pictures on its own, so a window minimised later
 		# still has one.
 		Host.captures.erase(hwnd)

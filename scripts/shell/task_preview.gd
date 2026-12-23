@@ -1,12 +1,8 @@
 class_name TaskPreview
 extends Control
-## The card that rises above a taskbar button: each window of that app with
-## its title, a close button and a live preview drawn by Windows (DWM
-## thumbnails), or just the app's name for pinned apps that aren't open.
-## Minimised windows show too: Windows draws them as they were, and under
-## that sits the last picture Oazy kept of them (or the app's icon).
-## There is only ever one: moving along the taskbar glides it from app to app
-## (the taskbar decides when, see Taskbar._step_preview).
+## Taskbar previews share the Alt+Tab image cache. All of the content lives
+## inside the card so it follows the animation and cannot cover another view.
+## The taskbar owns hover intent and the path between the button and the card.
 
 const CARD_W := 252.0
 const THUMB := Vector2(228, 132)
@@ -24,15 +20,19 @@ var target_rect := Rect2()
 var _glass: GlassPanel
 var _clip: Control
 var _content: HBoxContainer
-var _slots: Array = []
+var _slots: Array[Dictionary] = []
 var _tween: Tween
-var _thumbs_on := false
+var _page := 0
+var _per_page := 4
+var _next_slot := 0
+var _delay := 0.0
 var _serial := 0
 ## What the card was built from, so going back to the same app doesn't rebuild it.
 var _built := ""
 
 
 func _ready() -> void:
+	set_process(false)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
 	_glass = GlassPanel.new(true, 18.0, GlassPanel.TINT_POPUP)
@@ -80,16 +80,50 @@ func aim_rect() -> Rect2:
 
 func _signature(btn: TaskbarButton) -> String:
 	var parts := PackedStringArray([btn.ref, str(btn.item.get("name", ""))])
-	if btn.shell_window != null:
+	if is_instance_valid(btn.shell_window):
 		parts.append("oazy:%d:%s:%s" % [btn.shell_window.get_instance_id(), btn.shell_window.title, btn.shell_window.minimized])
-	for w in btn.windows.slice(0, 4):
-		parts.append("%d:%s:%s" % [int(w["hwnd"]), str(w.get("title", "")), bool(w.get("min", false))])
+	parts.append("%d/%d" % [_page, _per_page])
+	for w in btn.windows:
+		parts.append("%d:%d:%s" % [int(w.hwnd), int(w.get("pid", 0)), bool(w.get("min", false))])
 	return "|".join(parts)
 
 
+func _pages() -> int:
+	return maxi(1, ceili(float(button.window_count()) / _per_page))
+
+
+func _turn(direction: int) -> void:
+	if not open or not is_instance_valid(button) or _pages() <= 1:
+		return
+	_page = posmod(_page + direction, _pages())
+	show_for(button)
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			_turn(-1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1)
+			accept_event()
+
+
 func show_for(btn: TaskbarButton) -> void:
+	if not is_instance_valid(btn):
+		return
+	var changed := btn != button
+	if changed or not open:
+		_page = 0
+	button = btn
+	# Each card has an 8px inset per side and an 8px gap to its neighbour.
+	_per_page = clampi(floori((Shell.view_size().x - 116.0) / (THUMB.x + 24.0)), 1, 4)
+	_page = mini(_page, _pages() - 1)
 	var sig := _signature(btn)
-	if open and btn == button and sig == _built and is_showing():
+	if open and not changed and sig == _built:
+		# Titles (e.g. terminal progress) can change several times a second.
+		# Updating labels in place keeps the close button and image stationary.
+		for state in _slots:
+			var current := Host.get_window_info(state.hwnd)
+			if not current.is_empty():
+				state.label.text = str(current.title)
 		return
 	_serial += 1
 	var serial := _serial
@@ -98,23 +132,23 @@ func show_for(btn: TaskbarButton) -> void:
 		_tween.kill()
 	var gliding := open and is_showing()
 	open = true
-	clear_thumbs()
-	if btn != button:
+	if changed:
 		target_rect = Rect2()
-	button = btn
-	if sig != _built:
-		_built = sig
-		for c in _content.get_children():
-			_content.remove_child(c)
-			c.queue_free()
-		_slots.clear()
-		_build(btn)
+	_next_slot = 0
+	_delay = 0.0
+	set_process(Host.available and not Host.mocked)
+	_built = sig
+	_clear_cards()
+	_build(btn)
 	# Laid out next frame; until then the old card keeps its shape, empty,
 	# rather than the new contents spilling out of it.
 	_content.modulate.a = 0.0
 	visible = true
 	await get_tree().process_frame
-	if serial != _serial or not is_instance_valid(btn):
+	if serial != _serial:
+		return
+	if not is_instance_valid(btn):
+		hide_preview()
 		return
 	_content.reset_size()
 	var want := _content.size + Vector2(20, 20)
@@ -141,10 +175,6 @@ func show_for(btn: TaskbarButton) -> void:
 		_tween.tween_property(self, "scale", Vector2.ONE, 0.3)
 		_content.modulate.a = 1.0
 	pivot_offset = Vector2(center.x - at.x, want.y)
-	# Live pictures go in once the card has stopped moving.
-	await get_tree().create_timer(0.24).timeout
-	if serial == _serial and open:
-		_show_thumbs()
 
 
 func _build(btn: TaskbarButton) -> void:
@@ -159,18 +189,45 @@ func _build(btn: TaskbarButton) -> void:
 			m.add_theme_constant_override("margin_" + side, 6)
 		m.add_child(pill)
 		_content.add_child(m)
-	else:
-		if btn.shell_window != null:
+		return
+	var paged := _pages() > 1
+	if paged:
+		_content.add_child(_page_button(-1))
+	var first := _page * _per_page
+	var own := is_instance_valid(btn.shell_window)
+	for i in range(first, mini(first + _per_page, btn.window_count())):
+		if own and i == 0:
 			_content.add_child(_card_for_shell(btn.shell_window))
-		for w in btn.windows.slice(0, 4):
-			_content.add_child(_card_for_window(w))
+		else:
+			_content.add_child(_card_for_window(btn.windows[i - int(own)]))
+	if paged:
+		_content.add_child(_page_button(1))
+
+
+func _page_button(direction: int) -> FxButton:
+	var prev := direction < 0
+	var hint := "Previous windows" if prev else "Next windows"
+	var arrow := FxButton.icon_only("chevron_left" if prev else "chevron_right", "%s (%d / %d)" % [hint, _page + 1, _pages()], 18, 30)
+	arrow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	arrow.focus_mode = Control.FOCUS_NONE
+	arrow.pressed.connect(_turn.bind(direction))
+	return arrow
+
+
+func _clear_cards() -> void:
+	_slots.clear()
+	for card in _content.get_children():
+		_content.remove_child(card)
+		card.queue_free()
 
 
 func hide_preview() -> void:
 	_serial += 1
 	open = false
 	target_rect = Rect2()
-	clear_thumbs()
+	set_process(false)
+	_slots.clear()
+	_built = ""
 	if not visible:
 		return
 	if _tween and _tween.is_valid():
@@ -179,14 +236,8 @@ func hide_preview() -> void:
 	_tween.tween_property(self, "modulate:a", 0.0, 0.12)
 	_tween.tween_callback(func() -> void:
 		visible = false
-		_built = ""
+		_clear_cards()
 	)
-
-
-func clear_thumbs() -> void:
-	if _thumbs_on:
-		Host.thumb_clear()
-		_thumbs_on = false
 
 
 func _card(title_text: String, close_cb: Callable, pick_cb: Callable) -> Dictionary:
@@ -224,37 +275,41 @@ func _card(title_text: String, close_cb: Callable, pick_cb: Callable) -> Diction
 	var slot := Panel.new()
 	slot.custom_minimum_size = THUMB
 	slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	slot.add_theme_stylebox_override("panel", Kit.box(Color(0, 0, 0, 0.22), 10))
+	slot.add_theme_stylebox_override("panel", Kit.box(Color("10151def"), 10))
 	col.add_child(slot)
-	return {"card": card, "slot": slot}
+	return {"card": card, "slot": slot, "label": t}
 
 
 func _card_for_window(w: Dictionary) -> Control:
-	var hwnd := int(w["hwnd"])
+	var hwnd := int(w.hwnd)
+	var pid := int(w.get("pid", 0))
 	var on_close := func() -> void:
-		Host.close_window(hwnd)
+		if Host.matches_window(hwnd, pid):
+			Host.close_window(hwnd, pid)
 		hide_preview()
 	var on_pick := func() -> void:
-		Host.focus(hwnd)
+		if Host.matches_window(hwnd, pid):
+			Host.focus(hwnd, pid)
 		hide_preview()
 	var parts := _card(str(w.get("title", "")), on_close, on_pick)
-	var slot: Panel = parts["slot"]
+	var slot: Panel = parts.slot
 	var minimised := bool(w.get("min", false))
-	var pic := Host.picture_of(hwnd) if minimised else null
+	var pic := Host.picture_of(hwnd)
 	if pic:
 		_fill_pic(slot, pic)
-	elif not Host.available or minimised:
+	else:
 		_fill_icon(slot, button.item, "Minimised" if minimised else "")
-	_slots.append([slot, hwnd])
-	return parts["card"]
+	_slots.append({"slot": slot, "label": parts.label, "hwnd": hwnd, "pid": pid, "min": minimised, "busy": false})
+	return parts.card
 
 
 func _card_for_shell(win: ShellWindow) -> Control:
 	var on_close := func() -> void:
-		win.close()
+		if is_instance_valid(win) and not win._closing:
+			win.close()
 		hide_preview()
 	var on_pick := func() -> void:
-		if main:
+		if main and is_instance_valid(win) and not win._closing:
 			main.focus_shell_window(win)
 		hide_preview()
 	var parts := _card(win.title, on_close, on_pick)
@@ -272,9 +327,17 @@ func _fill_pic(slot: Control, tex: Texture2D) -> void:
 	if src.x <= 0.0 or src.y <= 0.0:
 		return
 	var room := THUMB - Vector2(8, 8)
-	var fit := (src * minf(room.x / src.x, room.y / src.y)).floor()
+	var fit := (src * minf(room.x / src.x, room.y / src.y)).floor().max(Vector2.ONE)
+	var old := slot.get_child(0) if slot.get_child_count() else null
+	if old is TextureRect and old.size == fit:
+		old.texture = tex
+		return
+	if old:
+		slot.remove_child(old)
+		old.queue_free()
 	var r := TextureRect.new()
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	r.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	r.stretch_mode = TextureRect.STRETCH_SCALE
 	r.texture = tex
@@ -283,7 +346,7 @@ func _fill_pic(slot: Control, tex: Texture2D) -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = ROUNDED
 	mat.set_shader_parameter("size", fit)
-	mat.set_shader_parameter("radius", 6.0)
+	mat.set_shader_parameter("radius", minf(6.0, minf(fit.x, fit.y) * 0.5))
 	r.material = mat
 	slot.add_child(r)
 
@@ -307,17 +370,37 @@ func _fill_icon(slot: Control, it: Dictionary, note: String) -> void:
 		col.add_child(l)
 
 
-func _show_thumbs() -> void:
-	if not Host.available:
+## Only refresh the visible page. Stagger grouped windows and never request
+## another image while a previous one for this slot is still outstanding.
+func _process(delta: float) -> void:
+	if not open or _slots.is_empty() or not is_visible_in_tree() or not Host.available:
 		return
-	var xf_view := get_viewport().get_final_transform()
-	for s in _slots:
-		var slot: Control = s[0]
-		if not is_instance_valid(slot):
+	_delay -= delta
+	if _delay > 0.0:
+		return
+	_delay = 0.35
+	for i in _slots.size():
+		var state: Dictionary = _slots[_next_slot]
+		_next_slot = (_next_slot + 1) % _slots.size()
+		if state.min or state.busy or not Host.can_capture(state.hwnd) or not Host.matches_window(state.hwnd, state.pid):
 			continue
-		var xf := xf_view * slot.get_global_transform_with_canvas()
-		var origin := xf.origin
-		var span := xf.basis_xform(slot.size)
-		var r := Rect2i(Vector2i(origin.round()), Vector2i(span.round())).grow(-4)
-		Host.thumb(int(s[1]), r, Callable(), Shell.hwnd_of(self))
-		_thumbs_on = true
+		_delay = maxf(0.12, 0.4 / _slots.size())
+		_refresh(state)
+		return
+
+
+func _refresh(state: Dictionary) -> void:
+	var serial := _serial
+	state.busy = true
+	# Use enough detail for a high DPI display and for a subsequent Alt+Tab.
+	var px := Vector2i((THUMB * clampf(Shell.scale, 2.0, 3.0)).ceil())
+	Host.capture(state.hwnd, px, func(tex: ImageTexture) -> void:
+		state.busy = false
+		if serial != _serial or not open or not is_instance_valid(state.slot):
+			return
+		if not Host.matches_window(state.hwnd, state.pid):
+			return
+		var pic: Texture2D = tex if tex else Host.picture_of(state.hwnd)
+		if pic:
+			_fill_pic(state.slot, pic)
+	)

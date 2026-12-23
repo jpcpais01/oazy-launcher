@@ -367,7 +367,7 @@ func end_group(g: Dictionary) -> void:
 	Sfx.play(&"select")
 	if g["close_only"]:
 		for w in g["windows"]:
-			Host.close_window(int(w["hwnd"]))
+			Host.close_window(int(w.hwnd), int(w.get("pid", 0)))
 		_render()
 		return
 	if not Host.available or Host.mocked:
@@ -416,7 +416,7 @@ func switch_to(g: Dictionary) -> void:
 	if g["windows"].is_empty():
 		return
 	close()
-	Host.focus(int(g["windows"][0]["hwnd"]))
+	Host.focus(int(g.windows[0].hwnd), int(g.windows[0].get("pid", 0)))
 
 
 func show_file(g: Dictionary) -> void:

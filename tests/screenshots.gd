@@ -273,7 +273,7 @@ func _ready() -> void:
 	# Stand-in window pictures (no real windows here): the screen as it is now.
 	var pic := ImageTexture.create_from_image(get_viewport().get_texture().get_image())
 	for w in Host.windows:
-		Host.captures[int(w["hwnd"])] = pic
+		Host.remember_picture(w.hwnd, w.pid, pic)
 	main.switcher.handle_key("open")
 	await _wait(0.8)
 	await shot("07b-switcher")
@@ -978,7 +978,7 @@ func _switcher_shots(main: Node) -> void:
 	for i in Host.windows.size():
 		var hw := int(Host.windows[i]["hwnd"])
 		if hw != 105:
-			Host.captures[hw] = pics[i % pics.size()]
+			Host.remember_picture(hw, Host.windows[i].pid, pics[i % pics.size()])
 	lib.minimize()
 	await _wait(0.6)
 	main.switcher.handle_key("open")

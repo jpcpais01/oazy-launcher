@@ -207,11 +207,23 @@ func unminimize() -> void:
 	state_changed.emit(self)
 
 
+func can_snapshot() -> bool:
+	if minimized or not is_visible_in_tree() or modulate.a < 0.9 or DisplayServer.get_name() == "headless":
+		return false
+	# All internal windows share a viewport. A crop of a covered window
+	# would show the one in front of it, sometimes including private content.
+	if layer:
+		for other in layer.windows():
+			if other.get_index() > get_index() and other.visible and other.get_global_rect().intersects(get_global_rect()):
+				return false
+	return true
+
+
 ## A picture of the window as it is on screen now, cropped from its layer
 ## (`img`, when given, is that layer's frame, read back once for several
 ## windows). Minimised or hidden windows keep their last one. Null if none.
 func snapshot(img: Image = null) -> Texture2D:
-	if minimized or not visible or not is_visible_in_tree() or modulate.a < 0.9 or DisplayServer.get_name() == "headless":
+	if not can_snapshot():
 		return _pic
 	var vp := get_viewport()
 	if img == null:

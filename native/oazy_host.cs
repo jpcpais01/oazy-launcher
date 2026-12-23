@@ -2,7 +2,7 @@
 //
 // Godot has no FFI, so everything that needs Win32 lives here: listing the
 // real application windows (like Alt+Tab does), focusing / minimising /
-// closing them, live DWM thumbnails drawn into Oazy's window, app icons,
+// closing them, window previews, app icons,
 // the list of installed apps, system stats and sensors, speaker volume, media keys,
 // what's playing (for the music wallpaper), the Hyperliquid trading key (HlWallet),
 // Oazy's mouse pointers and the global "home" hotkey.
@@ -119,17 +119,6 @@ namespace Oazy
 			public IntPtr lParam;
 			public uint time;
 			public POINT pt;
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		public struct DWM_THUMBNAIL_PROPERTIES
-		{
-			public int dwFlags;
-			public RECT rcDestination;
-			public RECT rcSource;
-			public byte opacity;
-			public bool fVisible;
-			public bool fSourceClientAreaOnly;
 		}
 
 		[StructLayout(LayoutKind.Sequential)]
@@ -289,10 +278,6 @@ namespace Oazy
 		[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
 		[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT value, int size);
 		[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
-		[DllImport("dwmapi.dll")] public static extern int DwmRegisterThumbnail(IntPtr dest, IntPtr src, out IntPtr thumb);
-		[DllImport("dwmapi.dll")] public static extern int DwmUnregisterThumbnail(IntPtr thumb);
-		[DllImport("dwmapi.dll")] public static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref DWM_THUMBNAIL_PROPERTIES props);
-		[DllImport("dwmapi.dll")] public static extern int DwmQueryThumbnailSourceSize(IntPtr thumb, out SIZE size);
 		[DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr h);
 		[DllImport("gdi32.dll")] public static extern int GetObject(IntPtr h, int size, ref BITMAP bm);
 		[DllImport("gdi32.dll")] public static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint lines, [Out] byte[] bits, ref BITMAPINFO info, uint usage);
@@ -388,7 +373,6 @@ namespace Oazy
 		static int Ticking;
 		static Native.WinEventProc HookProc;
 		static Timer Ticker;
-		static readonly Dictionary<string, IntPtr> Thumbs = new Dictionary<string, IntPtr>();
 		static readonly Dictionary<string, string> Descriptions = new Dictionary<string, string>();
 		static readonly Dictionary<long, string> Aumids = new Dictionary<long, string>();
 		static ulong LastIdle, LastBusy;
@@ -485,7 +469,7 @@ namespace Oazy
 					ThreadPool.QueueUserWorkItem(delegate(object state)
 					{
 						string r;
-						try { r = Capture(H(Arg(job, 2)), Int(Arg(job, 3), 640), Int(Arg(job, 4), 400), Arg(job, 5)); }
+						try { r = Capture(H(Arg(job, 2)), Int(Arg(job, 3), 640), Int(Arg(job, 4), 400), Arg(job, 5), Int(Arg(job, 6), 0)); }
 						catch (Exception ex) { r = "\"ok\":false,\"error\":" + Json.Str(ex.Message); }
 						Write("{\"id\":" + Num(job[0]) + "," + r + "}");
 					});
@@ -494,11 +478,10 @@ namespace Oazy
 				string reply;
 				try { reply = Handle(p); }
 				catch (Exception ex) { reply = "\"ok\":false,\"error\":" + Json.Str(ex.Message); }
-				// Id 0: fire and forget (live previews moving every frame).
+				// Id 0: fire and forget.
 				if (p[0] != "0") Write("{\"id\":" + Num(p[0]) + "," + reply + "}");
 			}
 			RestoreCursors();
-			ClearThumbs();
 			ExitShell();
 			return 0;
 		}
@@ -536,6 +519,10 @@ namespace Oazy
 		static string Handle(string[] p)
 		{
 			string cmd = Arg(p, 1);
+			// Preview clicks can arrive after the target closed and Windows
+			// recycled the handle for a different process.
+			if ((cmd == "focus" || cmd == "toggle" || cmd == "close") && p.Length > 3 &&
+				!SameOwner(H(p[2]), Int(p[3], 0))) return "\"ok\":false";
 			switch (cmd)
 			{
 				case "hello":
@@ -593,8 +580,6 @@ namespace Oazy
 				}
 				case "apps":
 					return "\"ok\":true,\"apps\":" + AppsJson();
-				case "thumb":
-					return Thumb(H(Arg(p, 2)), Int(Arg(p, 3), 0), Int(Arg(p, 4), 0), Int(Arg(p, 5), 0), Int(Arg(p, 6), 0), Int(Arg(p, 7), 255), H(Arg(p, 8)));
 				case "shell":
 					return EnterShell(H(Arg(p, 2)), Int(Arg(p, 3), 0), Arg(p, 4) == "1");
 				case "unshell":
@@ -608,9 +593,6 @@ namespace Oazy
 					return Theme(Arg(p, 2) == "1", Int(Arg(p, 3), 0), Int(Arg(p, 4), 0), Int(Arg(p, 5), 0));
 				case "show_desktop":
 					return ShowDesktop(Arg(p, 2) == "1", H(Arg(p, 3)));
-				case "thumb_clear":
-					ClearThumbs();
-					return "\"ok\":true";
 				case "stats":
 					return "\"ok\":true," + StatsJson() + Sensors.Read(Arg(p, 2) == "1");
 				case "procs":
@@ -1160,46 +1142,11 @@ namespace Oazy
 			});
 		}
 
-		// --- Live thumbnails -------------------------------------------------------
-
-		static string Thumb(IntPtr src, int x, int y, int w, int hgt, int opacity, IntPtr dest)
+		static bool SameOwner(IntPtr h, int expected)
 		{
-			if (dest == IntPtr.Zero) dest = Self;
-			if (dest == IntPtr.Zero || src == IntPtr.Zero || w <= 0 || hgt <= 0) return "\"ok\":false";
-			IntPtr thumb;
-			lock (Thumbs)
-			{
-				// One per source and destination: the taskbar preview and the
-				// switcher are different windows.
-				string key = dest.ToInt64() + ":" + src.ToInt64();
-				if (!Thumbs.TryGetValue(key, out thumb))
-				{
-					if (Native.DwmRegisterThumbnail(dest, src, out thumb) != 0) return "\"ok\":false";
-					Thumbs[key] = thumb;
-				}
-			}
-			Native.SIZE s;
-			Native.DwmQueryThumbnailSourceSize(thumb, out s);
-			int dw = w, dh = hgt;
-			if (s.cx > 0 && s.cy > 0)
-			{
-				double scale = Math.Min((double)w / s.cx, (double)hgt / s.cy);
-				dw = Math.Max(1, (int)(s.cx * scale));
-				dh = Math.Max(1, (int)(s.cy * scale));
-			}
-			Native.DWM_THUMBNAIL_PROPERTIES props = new Native.DWM_THUMBNAIL_PROPERTIES();
-			props.dwFlags = 0x1 | 0x4 | 0x8 | 0x10;
-			props.rcDestination.Left = x + (w - dw) / 2;
-			props.rcDestination.Top = y + (hgt - dh) / 2;
-			props.rcDestination.Right = props.rcDestination.Left + dw;
-			props.rcDestination.Bottom = props.rcDestination.Top + dh;
-			props.opacity = (byte)Math.Max(0, Math.Min(255, opacity));
-			// Opacity 0 hides it (the switcher fades previews in and out).
-			props.fVisible = opacity > 0;
-			props.fSourceClientAreaOnly = false;
-			int hr = Native.DwmUpdateThumbnailProperties(thumb, ref props);
-			return "\"ok\":" + Json.Bool(hr == 0) + ",\"x\":" + props.rcDestination.Left + ",\"y\":" + props.rcDestination.Top
-				+ ",\"w\":" + dw + ",\"h\":" + dh + ",\"src_w\":" + s.cx + ",\"src_h\":" + s.cy;
+			uint pid;
+			return h != IntPtr.Zero && Native.GetWindowThreadProcessId(h, out pid) != 0 &&
+				(expected == 0 || pid == expected);
 		}
 
 		// --- Window pictures ----------------------------------------------------------
@@ -1209,14 +1156,14 @@ namespace Oazy
 		// `path` as raw RGBA bytes. "dev" is how much the pixels vary: next to
 		// nothing means a blank picture.
 		[HandleProcessCorruptedStateExceptions, SecurityCritical]
-		static string Capture(IntPtr h, int maxW, int maxH, string path)
+		static string Capture(IntPtr h, int maxW, int maxH, string path, int pid)
 		{
-			if (h == IntPtr.Zero || !Native.IsWindow(h)) return "\"ok\":false,\"error\":\"no window\"";
+			if (!SameOwner(h, pid) || Native.IsHungAppWindow(h)) return "\"ok\":false,\"error\":\"unavailable\"";
 			if (Native.IsIconic(h)) return "\"ok\":false,\"error\":\"minimised\"";
 			Native.RECT wr;
 			if (!Native.GetWindowRect(h, out wr)) return "\"ok\":false,\"error\":\"no rect\"";
 			int w = wr.Right - wr.Left, hh = wr.Bottom - wr.Top;
-			if (w <= 0 || hh <= 0 || w > 16384 || hh > 16384) return "\"ok\":false,\"error\":\"bad size\"";
+			if (w <= 0 || hh <= 0 || w > 16384 || hh > 16384 || (long)w * hh > 36000000) return "\"ok\":false,\"error\":\"bad size\"";
 			Rectangle crop = new Rectangle(0, 0, w, hh);
 			Native.RECT fr;
 			if (Native.DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, out fr, Marshal.SizeOf(typeof(Native.RECT))) == 0)
@@ -1231,7 +1178,9 @@ namespace Oazy
 			if (crop.Width > 16 && crop.Height > 16) crop.Inflate(-2, -2);
 			maxW = Math.Max(16, Math.Min(maxW, 2048));
 			maxH = Math.Max(16, Math.Min(maxH, 2048));
-			using (Bitmap full = new Bitmap(w, hh, PixelFormat.Format32bppArgb))
+			// PrintWindow often leaves alpha at zero even for valid RGB pixels.
+			// Treat them as opaque *before* scaling or GDI+ can turn the image black.
+			using (Bitmap full = new Bitmap(w, hh, PixelFormat.Format32bppRgb))
 			{
 				bool printed;
 				using (Graphics g = Graphics.FromImage(full))
@@ -1240,7 +1189,7 @@ namespace Oazy
 					try { printed = Native.PrintWindow(h, dc, 2); }
 					finally { g.ReleaseHdc(dc); }
 				}
-				if (!printed) return "\"ok\":false,\"error\":\"PrintWindow failed\"";
+				if (!printed || !SameOwner(h, pid) || Native.IsIconic(h)) return "\"ok\":false,\"error\":\"PrintWindow failed\"";
 				double k = Math.Min(1.0, Math.Min((double)maxW / crop.Width, (double)maxH / crop.Height));
 				int ow = Math.Max(1, (int)Math.Round(crop.Width * k));
 				int oh = Math.Max(1, (int)Math.Round(crop.Height * k));
@@ -1249,7 +1198,7 @@ namespace Oazy
 					using (Graphics g = Graphics.FromImage(pic))
 					{
 						g.CompositingMode = CompositingMode.SourceCopy;
-						g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+						g.InterpolationMode = InterpolationMode.HighQualityBilinear;
 						g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 						g.DrawImage(full, new Rectangle(0, 0, ow, oh), crop, GraphicsUnit.Pixel);
 					}
@@ -1279,19 +1228,11 @@ namespace Oazy
 					}
 					double mean = n > 0 ? sum / n : 0;
 					double dev = n > 0 ? Math.Sqrt(Math.Max(0, sum2 / n - mean * mean)) : 0;
+					if (dev < 1.0) return "\"ok\":false,\"error\":\"blank\"";
 					File.WriteAllBytes(path, px);
 					return "\"ok\":true,\"w\":" + ow + ",\"h\":" + oh
 						+ ",\"dev\":" + dev.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
 				}
-			}
-		}
-
-		static void ClearThumbs()
-		{
-			lock (Thumbs)
-			{
-				foreach (IntPtr t in Thumbs.Values) Native.DwmUnregisterThumbnail(t);
-				Thumbs.Clear();
 			}
 		}
 
@@ -2286,7 +2227,7 @@ namespace Oazy
 		// picture of every open window instead: the one in front every few
 		// seconds (and soon after it comes to the front), the others now and
 		// then, one at a time, and never while a fullscreen game is up. Each new
-		// picture goes to <dir>\<hwnd>.kept.rgba with a "picture" event.
+		// picture gets a unique transfer file, consumed by the launcher on receipt.
 
 		static volatile string KeepDir = "";
 		static int KeepW = 640, KeepH = 400;
@@ -2309,6 +2250,7 @@ namespace Oazy
 
 		static void KeepLoop()
 		{
+			long sequence = 0;
 			IntPtr lastFg = IntPtr.Zero;
 			DateTime fgSince = DateTime.UtcNow;
 			while (true)
@@ -2354,9 +2296,13 @@ namespace Oazy
 					}
 					if (pick == IntPtr.Zero) continue;
 					Kept[pick.ToInt64()] = now;
-					string path = Path.Combine(dir, pick.ToInt64() + ".kept.rgba");
-					string r = Capture(pick, KeepW, KeepH, path);
-					if (r.StartsWith("\"ok\":true")) Write("{\"ev\":\"picture\",\"hwnd\":" + pick.ToInt64() + "," + r + "}");
+					uint owner;
+					if (Native.GetWindowThreadProcessId(pick, out owner) == 0) continue;
+					long id = ++sequence;
+					string path = Path.Combine(dir, "keep-" + id + ".rgba");
+					string r = Capture(pick, KeepW, KeepH, path, (int)owner);
+					if (r.StartsWith("\"ok\":true"))
+						Write("{\"ev\":\"picture\",\"hwnd\":" + pick.ToInt64() + ",\"pid\":" + owner + ",\"seq\":" + id + "," + r + "}");
 				}
 				catch (Exception) { }
 			}
@@ -2410,7 +2356,7 @@ namespace Oazy
 					Process p = Process.GetProcessById(ParentPid);
 					if (p.HasExited) { RestoreCursors(); ExitShell(); Environment.Exit(0); }
 				}
-				catch (ArgumentException) { RestoreCursors(); ClearThumbs(); ExitShell(); Environment.Exit(0); }
+				catch (ArgumentException) { RestoreCursors(); ExitShell(); Environment.Exit(0); }
 				catch (Exception) { }
 			}
 		}

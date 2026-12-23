@@ -1,6 +1,6 @@
 extends Node
 ## Bridge to the native companion (native/oazy_host.cs): real Windows windows,
-## live thumbnails, app icons, installed apps, system stats and the global
+## window previews, app icons, installed apps, system stats and the global
 ## Ctrl+Alt+O "home" hotkey.
 ##
 ## The companion is compiled on first run with the C# compiler that ships with
@@ -272,11 +272,7 @@ func _on_line(line: String) -> void:
 			"media":
 				media_changed.emit(d)
 			"picture":
-				# A newer kept picture: loaded when something asks for it.
-				var hw := int(d.get("hwnd", 0))
-				if float(d.get("dev", 0.0)) >= 1.0:
-					_kept[hw] = Vector2i(int(d.get("w", 0)), int(d.get("h", 0)))
-					captures.erase(hw)
+				_on_picture(d)
 			"ready":
 				hotkey_ok = bool(d.get("hotkey", false))
 		return
@@ -368,20 +364,7 @@ func _apply_windows(d: Dictionary) -> void:
 				item["pid"] = int(item.get("pid", 0))
 				list.append(item)
 	windows = list
-	if not captures.is_empty():
-		var alive := {}
-		for w in list:
-			alive[int(w["hwnd"])] = true
-		for k in captures.keys():
-			if not alive.has(k):
-				captures.erase(k)
-	if not _kept.is_empty():
-		var alive_k := {}
-		for w in list:
-			alive_k[int(w["hwnd"])] = true
-		for k in _kept.keys():
-			if not alive_k.has(k):
-				_kept.erase(k)
+	_prune_pictures()
 	foreground = int(d.get("fg", 0))
 	self_foreground = bool(d.get("self_fg", false)) or not available
 	var fs := bool(d.get("fs", false))
@@ -399,6 +382,7 @@ func set_mock_windows(list: Array, fg: int = 0) -> void:
 		var item: Dictionary = {"hwnd": 0, "title": "", "pid": 0, "exe": "", "name": "", "aumid": "", "class": "", "min": false, "max": false}
 		item.merge(w, true)
 		windows.append(item)
+	_prune_pictures()
 	foreground = fg
 	self_foreground = fg == 0
 	windows_changed.emit()
@@ -411,8 +395,8 @@ func get_window_info(hwnd: int) -> Dictionary:
 	return {}
 
 
-func focus(hwnd: int) -> void:
-	request(["focus", hwnd])
+func focus(hwnd: int, pid: int = 0) -> void:
+	request(["focus", hwnd, pid])
 
 
 ## One of Oazy's layers just emptied while it had focus: Windows activates the
@@ -430,8 +414,8 @@ func raise_window(hwnd: int, topmost: bool = false) -> void:
 
 
 ## Focus it, or minimise it if it is already the active window (taskbar click).
-func toggle(hwnd: int) -> void:
-	request(["toggle", hwnd])
+func toggle(hwnd: int, pid: int = 0) -> void:
+	request(["toggle", hwnd, pid])
 
 
 ## Something is about to be launched: its first window comes up in front with
@@ -451,8 +435,8 @@ func minimize(hwnd: int) -> void:
 	request(["minimize", hwnd])
 
 
-func close_window(hwnd: int) -> void:
-	request(["close", hwnd])
+func close_window(hwnd: int, pid: int = 0) -> void:
+	request(["close", hwnd, pid])
 
 
 ## Brings Oazy itself to the front.
@@ -460,64 +444,142 @@ func go_home() -> void:
 	request(["home"])
 
 
-# --- Icons, apps, stats, thumbnails ---------------------------------------------------
+# --- Window pictures ----------------------------------------------------------
 
-## The last picture taken of each window (hwnd -> ImageTexture), so a window
-## that has since been minimised still has one.
+## A DWM thumbnail must be registered by the owner of its destination HWND.
+## The companion is a separate process, so both views use window-only images
+## and let Godot handle clipping, opacity, scaling and rounded corners.
+const MAX_PREVIEWS := 24
+const CAP_DIR := "user://host/caps"
 var captures := {}
-## hwnd -> size of the picture the companion keeps of it (see keep_pictures).
 var _kept := {}
+var _owners := {}
+var _in_flight := {}
 
 
-## Takes a picture of `hwnd` (PrintWindow) at most `max_px` in size. `done`
-## gets the ImageTexture, or null when it couldn't (minimised, gone, blank).
+func matches_window(hwnd: int, pid: int) -> bool:
+	var w := get_window_info(hwnd)
+	return not w.is_empty() and int(w.get("pid", 0)) == pid
+
+
+func _drop_picture(hwnd: int) -> void:
+	captures.erase(hwnd)
+	_kept.erase(hwnd)
+	_owners.erase(hwnd)
+
+
+func _prune_pictures() -> void:
+	for hwnd in _owners.keys():
+		if not matches_window(hwnd, _owners[hwnd]):
+			_drop_picture(hwnd)
+
+
+func _remember(hwnd: int, pid: int) -> void:
+	_drop_picture(hwnd)
+	while _owners.size() >= MAX_PREVIEWS:
+		_drop_picture(_owners.keys()[0])
+	_owners[hwnd] = pid
+
+
+func _transfer_path(name: String) -> String:
+	return ProjectSettings.globalize_path(CAP_DIR).path_join(name + ".rgba")
+
+
+## The companion has closed this unique file before replying. Remove it even
+## if the window closed, or if its handle now belongs to a different process.
+func _take_picture(path: String, d: Dictionary, hwnd: int, pid: int) -> Image:
+	if not FileAccess.file_exists(path):
+		return null
+	var bytes := PackedByteArray()
+	var w := int(d.get("w", 0))
+	var h := int(d.get("h", 0))
+	if matches_window(hwnd, pid) and d.get("ok", false) and float(d.get("dev", 0.0)) >= 1.0 and w > 0 and h > 0:
+		bytes = FileAccess.get_file_as_bytes(path)
+	DirAccess.remove_absolute(path)
+	if bytes.is_empty() or bytes.size() != w * h * 4:
+		return null
+	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
+
+
+func _on_picture(d: Dictionary) -> void:
+	var hwnd := int(d.get("hwnd", 0))
+	var pid := int(d.get("pid", 0))
+	var img := _take_picture(_transfer_path("keep-%d" % int(d.seq)), d, hwnd, pid)
+	if img != null:
+		_remember(hwnd, pid)
+		_kept[hwnd] = img
+
+
+func can_capture(hwnd: int) -> bool:
+	return available and not mocked and (_in_flight.has(hwnd) or _in_flight.size() < 2)
+
+
+func remember_picture(hwnd: int, pid: int, tex: ImageTexture) -> void:
+	if matches_window(hwnd, pid):
+		_remember(hwnd, pid)
+		captures[hwnd] = tex
+
+
+## Only one request per window, with a small limit on simultaneous full-size
+## PrintWindow bitmaps. Visible cards retry if both workers are occupied.
 func capture(hwnd: int, max_px: Vector2i, done: Callable) -> void:
-	var dir := ProjectSettings.globalize_path("user://host/caps")
-	DirAccess.make_dir_recursive_absolute(dir)
-	var path := dir.path_join("%d.rgba" % hwnd)
-	request(["capture", hwnd, max_px.x, max_px.y, path.replace("/", "\\")], func(d: Dictionary) -> void:
+	var w := get_window_info(hwnd)
+	var pid := int(w.get("pid", 0))
+	if mocked or not available or w.is_empty() or w.get("min", false):
+		done.call(null)
+		return
+	if _in_flight.has(hwnd):
+		var job: Dictionary = _in_flight[hwnd]
+		if job.pid == pid:
+			job.callbacks.append(done)
+		else:
+			done.call(null)
+		return
+	if _in_flight.size() >= 2:
+		done.call(null)
+		return
+	var callbacks := [done]
+	_in_flight[hwnd] = {"pid": pid, "callbacks": callbacks}
+	var path := _transfer_path("view-%d-%d" % [OS.get_process_id(), _next_id])
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	request(["capture", hwnd, max_px.x, max_px.y, path.replace("/", "\\"), pid], func(d: Dictionary) -> void:
+		_in_flight.erase(hwnd)
+		var img := _take_picture(path, d, hwnd, pid)
 		var tex: ImageTexture = null
-		var w := int(d.get("w", 0))
-		var h := int(d.get("h", 0))
-		if d.get("ok", false) and w > 0 and h > 0 and float(d.get("dev", 0.0)) >= 1.0:
-			var bytes := FileAccess.get_file_as_bytes(path)
-			if bytes.size() == w * h * 4:
-				var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
-				img.generate_mipmaps()
-				tex = ImageTexture.create_from_image(img)
-				captures[hwnd] = tex
-		if done.is_valid():
-			done.call(tex)
+		if img != null:
+			img.generate_mipmaps()
+			tex = ImageTexture.create_from_image(img)
+			remember_picture(hwnd, pid, tex)
+		for cb: Callable in callbacks:
+			if cb.is_valid():
+				cb.call(tex)
 	)
 
 
-## Has the companion keep a recent picture of every open window, so Alt+Tab
-## has one for windows that are minimised (Windows can't draw those).
 func keep_pictures(on: bool, max_px: Vector2i = Vector2i(800, 500)) -> void:
 	var dir := ""
 	if on:
-		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://host/caps"))
-		dir = ProjectSettings.globalize_path("user://host/caps").replace("/", "\\")
-	request(["keep_pictures", dir, max_px.x, max_px.y])
+		dir = ProjectSettings.globalize_path(CAP_DIR)
+		DirAccess.make_dir_recursive_absolute(dir)
+	request(["keep_pictures", dir.replace("/", "\\"), max_px.x, max_px.y])
 
 
-## The latest picture of a window: the last capture, or the one the companion
-## kept. Null if there's none.
+## Upload kept images only when a visible card needs one.
 func picture_of(hwnd: int) -> Texture2D:
-	if captures.has(hwnd):
-		return captures[hwnd]
-	if not _kept.has(hwnd):
+	if not _owners.has(hwnd):
 		return null
-	var size: Vector2i = _kept[hwnd]
-	var bytes := FileAccess.get_file_as_bytes("user://host/caps/%d.kept.rgba" % hwnd)
-	if size.x <= 0 or size.y <= 0 or bytes.size() != size.x * size.y * 4:
+	if not matches_window(hwnd, _owners[hwnd]):
+		_drop_picture(hwnd)
 		return null
-	var img := Image.create_from_data(size.x, size.y, false, Image.FORMAT_RGBA8, bytes)
-	img.generate_mipmaps()
-	var tex := ImageTexture.create_from_image(img)
-	captures[hwnd] = tex
-	return tex
+	if _kept.has(hwnd):
+		var img: Image = _kept[hwnd]
+		_kept.erase(hwnd)
+		img.generate_mipmaps()
+		captures[hwnd] = ImageTexture.create_from_image(img)
+	return captures.get(hwnd)
 
+
+# --- Icons, apps, stats ----------------------------------------------------------
 
 func render_icon(key: String, px: int, out_path: String, done: Callable) -> void:
 	request(["icon", key, px, ProjectSettings.globalize_path(out_path).replace("/", "\\")], done)
@@ -549,32 +611,6 @@ func kill(pids: Array, done: Callable = Callable()) -> void:
 	for p in pids:
 		parts.append(str(int(p)))
 	request(["kill", ",".join(parts)], done)
-
-
-## Shows a live DWM preview of `hwnd` inside `rect` (pixels of the window
-## `dest`, Oazy's main window when 0), at `opacity` (0 hides it). `done`
-## gets the fitted rect. Cheap enough to call every frame while it moves.
-func thumb(hwnd: int, rect: Rect2i, done: Callable = Callable(), dest: int = 0, opacity: int = 255) -> void:
-	var parts := ["thumb", hwnd, rect.position.x, rect.position.y, rect.size.x, rect.size.y, opacity, dest]
-	if done.is_valid():
-		request(parts, done)
-	else:
-		_send_quiet(parts)
-
-
-## A command nobody waits for: the companion sends no reply, so moving
-## previews every frame costs neither side a JSON round trip.
-func _send_quiet(parts: Array) -> void:
-	if not available or _pipe == null:
-		return
-	var clean := PackedStringArray(["0"])
-	for p in parts:
-		clean.append(str(p))
-	_pipe.store_line("\t".join(clean))
-
-
-func thumb_clear() -> void:
-	_send_quiet(["thumb_clear"])
 
 
 ## Alt+Tab opens Oazy's switcher instead of Windows' own (see switch_key).

@@ -425,6 +425,8 @@ func rebuild() -> void:
 	_reflow()
 	if not _built_once and _apps.get_child_count() > 0:
 		_built_once = true
+	if preview.open and is_instance_valid(preview.button):
+		preview.show_for(preview.button)
 	_aim_lens(lit)
 	_set_docked(_any_maximized())
 
@@ -711,7 +713,7 @@ func _on_click(btn: TaskbarButton) -> void:
 		main.toggle_shell_window(btn.shell_window)
 	elif btn.windows.size() == 1 and btn.shell_window == null:
 		_close_preview(btn)
-		Host.toggle(int(btn.windows[0]["hwnd"]))
+		Host.toggle(int(btn.windows[0].hwnd), int(btn.windows[0].pid))
 	elif btn.window_count() > 1:
 		_open_preview(btn, get_global_mouse_position())
 	else:
@@ -760,9 +762,9 @@ const REST_SLOP := 3.0
 
 
 func _step_preview(delta: float) -> bool:
-	if _drag_btn or _menu.visible or not is_visible_in_tree() or (tasks and tasks.is_open):
+	if _drag_btn or _menu.visible or not is_visible_in_tree() or App.switcher_open or (tasks and tasks.is_open):
 		_hover_btn = null
-		if preview.open and tasks and tasks.is_open:
+		if preview.open:
 			_close_preview()
 		return false
 	var p := get_global_mouse_position()
@@ -942,7 +944,7 @@ func _on_menu(id: int) -> void:
 				_launch(btn)
 		2:
 			for w in btn.windows:
-				Host.close_window(int(w["hwnd"]))
+				Host.close_window(int(w.hwnd), int(w.pid))
 			if btn.shell_window:
 				btn.shell_window.close()
 		_:
