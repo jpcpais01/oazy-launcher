@@ -1,7 +1,7 @@
 extends Node
 ## The engine behind the Cleaner app: finds Windows bloat, startup apps, junk
 ## files and settings worth changing, applies only what you pick, keeps a
-## record of every change and puts it all back on request.
+## record of changes and can undo reversible actions.
 ##
 ## The work happens in native/cleaner.ps1 (Windows PowerShell, which every
 ## Windows 10/11 has), started on a worker thread. Changes that need an
@@ -22,6 +22,9 @@ const HISTORY := "user://cleaner/history.json"
 const MAX_RUNS := 30
 ## How long after Oazy starts it quietly checks nothing came back.
 const WATCH_DELAY := 120.0
+const WEEK := 7 * 86400
+var _watch_after := 0
+var _retry_after := 0
 
 ## &"idle", &"scanning", &"applying" or &"undoing".
 var state := &"idle"
@@ -29,6 +32,7 @@ var state := &"idle"
 var phase := ""
 var scan: Dictionary = {}
 var scanned_at := 0
+var needs_refresh := false
 ## Runs, newest first: {id, time, entries, restore, logs, undone, freed}.
 var history: Array = []
 var catalog: Dictionary = {}
@@ -54,11 +58,52 @@ func _ready() -> void:
 		catalog = data
 	DirAccess.make_dir_recursive_absolute(DIR)
 	_load_history()
-	if not _mock and not App.smoke_test and bool(Settings.get_value("cleaner_watch")) and not history.is_empty():
-		get_tree().create_timer(WATCH_DELAY).timeout.connect(func() -> void:
-			if state == &"idle":
-				start_scan(true)
-		)
+	if not _mock:
+		var timer := Timer.new()
+		timer.wait_time = WATCH_DELAY
+		timer.timeout.connect(_maintenance)
+		add_child(timer)
+		timer.start()
+
+
+func weekly_due(now: int) -> bool:
+	var last: Dictionary = Settings.get_value("cleaner_last_weekly")
+	return bool(Settings.get_value("cleaner_weekly")) and now >= _retry_after and now - int(last.get("time", 0)) >= WEEK
+
+
+func _maintenance() -> void:
+	if _mock or busy() or Host.fullscreen_app or App.game_running or get_tree().has_group("cleaner_window"):
+		return
+	var now := int(Time.get_unix_time_from_system())
+	if weekly_due(now):
+		_retry_after = now + 86400
+		_set_state(&"scanning", "Weekly cleanup…")
+		_run(_weekly_job, _on_weekly)
+	elif bool(Settings.get_value("cleaner_watch")) and not history.is_empty() and now >= _watch_after:
+		_watch_after = now + 86400
+		start_scan(true)
+
+
+func _weekly_job() -> Dictionary:
+	return _read_job("weekly", false)
+
+
+func _on_weekly(result: Dictionary) -> void:
+	if result.get("ok", false):
+		needs_refresh = true
+		var summary := {"time": int(Time.get_unix_time_from_system()), "freed": int(result.freed), "count": int(result.count), "skipped": int(result.skipped)}
+		Settings.set_value("cleaner_last_weekly", summary)
+		if summary.count > 0:
+			App.toast("Weekly cleanup freed %s" % Fmt.bytes(summary.freed), &"success")
+	else:
+		App.toast("Weekly cleanup couldn't finish. Oazy will retry tomorrow.", &"error")
+	_finish_background()
+
+
+func _finish_background() -> void:
+	_set_state(&"idle", "")
+	if get_tree().has_group("cleaner_window"):
+		start_scan()
 
 
 func busy() -> bool:
@@ -83,39 +128,51 @@ func _scan_job(quick: bool) -> Dictionary:
 	if _mock:
 		OS.delay_msec(2200 if not quick else 300)
 		return _mock_scan()
-	var out := _file("scan.json")
-	var args := ["-Mode", "scan", "-Out", out]
+	return _read_job("scan", quick)
+
+
+func _read_job(mode: String, quick: bool) -> Dictionary:
+	var out := _file(mode + ".json")
+	if FileAccess.file_exists(out) and DirAccess.remove_absolute(out) != OK:
+		return {"ok": false, "error": "Couldn't replace the previous report"}
+	var args := ["-Mode", mode, "-Out", out]
 	if quick:
 		args.append("-Quick")
-	_ps(args)
+	if _ps(args) != 0:
+		return {"ok": false, "error": "PowerShell couldn't finish"}
 	return _read(out)
 
 
 func _on_scanned(d: Dictionary, quick: bool) -> void:
+	# A watch report lacks junk measurements. Never treat it as an interactive
+	# scan or replace the selection the user is about to review.
+	if quick:
+		if d.get("ok", false):
+			_check_came_back(true, d)
+			needs_refresh = true
+		_finish_background()
+		return
 	_set_state(&"idle", "")
 	if not d.get("ok", false):
-		if not quick:
-			App.toast("Couldn't look around: %s" % str(d.get("error", "PowerShell didn't answer")), &"error")
+		App.toast("Couldn't look around: %s" % str(d.get("error", "PowerShell didn't answer")), &"error")
+		scanned.emit()
 		return
-	var fresh := not has_scan()
-	if quick and has_scan():
-		d["junk"] = scan.get("junk", [])
 	scan = d
+	needs_refresh = false
 	scanned_at = int(Time.get_unix_time_from_system())
-	_check_came_back(quick)
-	if fresh or not quick:
-		pick_recommended()
+	_check_came_back(false, d)
+	pick_recommended()
 	scanned.emit()
 
 
 ## Things you cleaned that are back (Windows feature updates like to do this).
-func _check_came_back(announce: bool) -> void:
+func _check_came_back(announce: bool, report: Dictionary) -> void:
 	came_back.clear()
 	var apps := {}
-	for a in scan.get("apps", []):
+	for a in report.get("apps", []):
 		apps[str(a["pkg"])] = true
 	var tweaks := {}
-	for t in scan.get("tweaks", []):
+	for t in report.get("tweaks", []):
 		tweaks[str(t["id"])] = bool(t["done"])
 	var seen := {}
 	for run in history:
@@ -291,6 +348,8 @@ func _apply_job(plan: Dictionary, admin: bool) -> Dictionary:
 		return _mock_apply(plan)
 	var plan_path := _file("plan-%s.json" % plan["run"])
 	var f := FileAccess.open(plan_path, FileAccess.WRITE)
+	if not f:
+		return {"ok": false, "error": "Could not save your selections"}
 	f.store_string(JSON.stringify(plan))
 	f.close()
 	var run := {"id": plan["run"], "time": int(Time.get_unix_time_from_system()), "entries": [], "restore": {}, "logs": {}, "undone": false}
@@ -301,6 +360,7 @@ func _apply_job(plan: Dictionary, admin: bool) -> Dictionary:
 		var d := _read(admin_log)
 		if not d.get("ok", false):
 			DirAccess.remove_absolute(admin_log)
+			DirAccess.remove_absolute(plan_path)
 			return {"ok": false, "denied": d.get("denied", false), "error": str(d.get("error", "Windows didn't allow the change"))}
 		run["logs"]["admin"] = admin_log
 		run["restore"] = d.get("restore", {})
@@ -316,6 +376,11 @@ func _apply_job(plan: Dictionary, admin: bool) -> Dictionary:
 		for e in u.get("entries", []):
 			e["scope"] = "user"
 			run["entries"].append(e)
+	elif run.entries.is_empty():
+		DirAccess.remove_absolute(plan_path)
+		return {"ok": false, "error": u.get("error", "The user cleanup failed")}
+	else:
+		run.entries.append({"id": "user", "kind": "error", "label": "User cleanup", "ok": false, "msg": u.get("error", "Couldn't finish")})
 	DirAccess.remove_absolute(plan_path)
 	run["ok"] = true
 	return run
@@ -486,9 +551,10 @@ func _ps(args: Array) -> int:
 	DirAccess.make_dir_recursive_absolute(dir)
 	for src in [SCRIPT, CATALOG]:
 		var f := FileAccess.open(dir.path_join(src.get_file()), FileAccess.WRITE)
-		if f:
-			f.store_string(FileAccess.get_file_as_string(src))
-			f.close()
+		if not f:
+			return -1
+		f.store_string(FileAccess.get_file_as_string(src))
+		f.close()
 	var script := ProjectSettings.globalize_path(dir.path_join(SCRIPT.get_file())).replace("/", "\\")
 	var full := PackedStringArray(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script])
 	for a in args:

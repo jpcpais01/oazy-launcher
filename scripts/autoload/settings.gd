@@ -92,6 +92,8 @@ const DEFAULTS := {
 	"claude_projects_skip": [],
 	"files_oazy": true,
 	"cleaner_watch": true,
+	"cleaner_weekly": false,
+	"cleaner_last_weekly": {},
 	"pointer": "oazy",
 	"removed_imports": [],
 }

@@ -528,8 +528,10 @@ func launch(id: String) -> void:
 	overlay_layer.add_child(overlay)
 	overlay.finished.connect(func() -> void: _launching = false)
 	Sfx.play(&"launch")
-	# Let the screen settle in before the launch's own hitch.
-	await get_tree().create_timer(0.35).timeout
+	# Let the overlay paint once before starting the game.
+	await get_tree().process_frame
+	if not is_instance_valid(overlay) or overlay._done:
+		return
 	var ok := Library.launch(id) if not App.smoke_test else true
 	if is_instance_valid(overlay):
 		if ok:
@@ -902,6 +904,8 @@ func _on_hotkey(was_foreground: bool) -> void:
 
 
 func _on_host_status(ok: bool) -> void:
+	if not ok:
+		switcher.cancel()
 	_sync_layers()
 	if ok and Shell.native:
 		_enter_shell()
@@ -926,6 +930,8 @@ func _theme_apps() -> void:
 
 
 func _on_setting(key: String, _value: Variant) -> void:
+	if key == "alt_tab" and not _value:
+		switcher.cancel()
 	if not Shell.native or not Host.available:
 		return
 	match key:
@@ -1050,6 +1056,8 @@ func handle_key(event: InputEvent, from: Window = null) -> bool:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return false
 	var k: InputEventKey = event
+	if k.meta_pressed or (k.alt_pressed and k.keycode != KEY_ENTER):
+		return false
 	var win := layer.active_window()
 	if Shell.native and start.is_open and not modal_open() and from != Shell.surface_of(start):
 		start.forward_key(k)

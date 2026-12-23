@@ -1023,8 +1023,9 @@ func _build_performance() -> void:
 	_sync_effects()
 
 	var clean := _group("performance", "Cleaner")
-	_toggle_row(clean, "Keep watch", "A couple of minutes after Oazy starts, it quietly checks whether Windows brought anything back, and tells you.", "cleaner_watch", Callable(), "cleaner bloatware debloat")
-	_button_row(clean, "Open Cleaner", "Bloatware, startup apps, junk files and privacy, all undoable.", "Open", "broom", func() -> void: main.open_app(&"cleaner"), "debloat junk startup privacy")
+	_toggle_row(clean, "Keep watch", "Check after startup and daily for removed apps and settings that Windows brought back.", "cleaner_watch", Callable(), "cleaner bloatware debloat")
+	_toggle_row(clean, "Weekly cleanup", "While Oazy runs, permanently delete .tmp and .temp files older than 7 days from your local Temp folder. Skips subfolders.", "cleaner_weekly", Callable(), "cleaner temporary files maintenance")
+	_button_row(clean, "Open Cleaner", "Review bloatware, startup apps, junk files and privacy settings.", "Open", "broom", func() -> void: main.open_app(&"cleaner"), "debloat junk startup privacy")
 
 
 func _sync_effects() -> void:

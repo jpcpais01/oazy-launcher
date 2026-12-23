@@ -93,12 +93,18 @@ func _logic_tests() -> void:
 		{"tag_name": "v1.0.16", "prerelease": true, "assets": [{"name": "OazyLauncher.exe"}]},
 		{"tag_name": "v1.0.14", "body": null, "assets": [{"name": "OazyLauncher.exe", "size": 50, "browser_download_url": "https://x/14"}]},
 		{"tag_name": "v1.0.17", "assets": []},
+		{"tag_name": "v2.0.143", "assets": [{"name": "helper.exe", "size": 99, "browser_download_url": "https://x/helper"}]},
+		{"tag_name": "v2.0.144", "assets": [{"name": "OazyLauncher.exe", "size": 99}]},
 	], "1.0.12")
 	check(Updater.latest.get("version") == "1.0.15", "updater: picks newest stable with an exe")
 	check(Updater.newer.size() == 2, "updater: counts releases newer than installed")
 	check(Updater.combined_notes().contains("Behind-the-scenes"), "updater: fills in empty notes")
 	check(Updater.verify_file("res://project.godot", 0, "") != "", "updater: rejects non-exe downloads")
 	Updater.apply_releases([], App.version)
+	check(not Updater.can_install(), "updater: smoke tests cannot replace the installed launcher")
+	Updater._on_check_completed(HTTPRequest.RESULT_SUCCESS, 200, [], "bad json".to_utf8_buffer())
+	check(Updater.state == &"error", "updater: invalid response does not report up to date")
+	Updater.state = &"idle"
 
 	# Artwork lookups: name matching and store payload parsing.
 	check(Art.norm_title("MARVEL RIVALS™") == Art.norm_title("Marvel Rivals"), "art: titles normalise")
@@ -705,6 +711,18 @@ func _ui_tests() -> void:
 	await _wait(0.3)
 	check(not main.switcher.is_open and not main.switcher.is_showing(), "switcher: Esc backs out")
 	check(not App.switcher_open, "switcher: frame rate goes back to normal after")
+	Host.set_mock_windows(Host.windows.duplicate(true), 102)
+	main.switcher.open()
+	check(main.switcher._entries[0].hwnd == 102 and main.switcher._entries[main.switcher.selected].hwnd == 101, "switcher: actual foreground takes priority over stale Z order")
+	check(main.switcher._cards.is_empty() and not main.switcher._shown, "switcher: quick tap skips previews")
+	Host.windows[0]["pid"] = 1234
+	check(not main.switcher._still_open(main.switcher._entries[1]), "switcher: reject reused window handles")
+	main.switcher.commit()
+	Host.set_mock_windows(Host.windows.duplicate(true), 0)
+	main.switcher.open()
+	check(main.switcher.selected == 0, "switcher: desktop starts with the most recent window")
+	main._on_setting("alt_tab", false)
+	check(not main.switcher.is_open and not App.switcher_open, "switcher: turning off cancels pending switch")
 	Host.set_mock_windows([])
 	main.taskbar.rebuild()
 	check(main.taskbar.button_for("win:C:/Tools/mystery.exe") == null, "taskbar: closed windows disappear")
@@ -741,7 +759,33 @@ func _ui_tests() -> void:
 	check(lib_app.card_count() == Library.entries.size(), "windows: library shows every entry")
 	check(main.open_app(&"library") == lib, "windows: reopening focuses the same window")
 	var settings: ShellWindow = main.open_app(&"settings")
+	var original := Rect2(settings.position, settings.size)
+	settings.toggle_maximize()
+	settings.toggle_maximize()
 	await _wait(0.5)
+	check(settings.modulate.a > 0.99 and settings.scale.is_equal_approx(Vector2.ONE) and settings.get_rect().is_equal_approx(original), "windows: immediate maximise and restore finishes opening")
+	settings._dragging = true
+	settings._resize_edge = 1
+	settings._snap = "left"
+	main.layer.show_snap_preview(settings._snap_rect("left"))
+	main.layer.deactivate_all()
+	check(not settings._dragging and settings._resize_edge == -1 and not main.layer._ghost.visible, "windows: focus loss cancels drag and preview")
+	main.layer.activate(settings)
+	settings.toggle_maximize()
+	settings.minimize()
+	check(not settings.active, "windows: minimise releases activation")
+	main.layer.reserved_bottom += 100
+	main.layer._fit_windows()
+	main.layer.activate(settings)
+	settings.minimize()
+	main.layer.activate(settings)
+	await _wait(0.45)
+	check(settings.get_rect().is_equal_approx(main.layer.work_rect()) and settings.modulate.a > 0.99, "windows: rapid restore honours resized work area")
+	main.layer.reserved_bottom -= 100
+	main.layer._fit_windows()
+	settings.toggle_maximize()
+	await _wait(0.45)
+	check(main.layer.work_rect().grow(1.0).encloses(settings.get_rect()), "windows: restore within visible bounds")
 	check(settings.active and not lib.active, "windows: focus moves to the newest")
 	check(main.taskbar.button_for("oazy:settings") != null and main.taskbar.button_for("oazy:settings").window_count() == 1, "windows: shell windows on the taskbar")
 	_window_checks(main, lib, "library")
@@ -800,6 +844,14 @@ func _ui_tests() -> void:
 			if path.contains("Defender") or path.contains("WindowsUpdate") or path.contains("\\Services\\") or (op["t"] == "service" and op["name"] != "DiagTrack"):
 				safe = false
 	check(safe and "Microsoft.WindowsStore" in Cleaner.catalog["protected"], "cleaner: catalog never touches protected parts of Windows")
+	var now := int(Time.get_unix_time_from_system())
+	check(not Cleaner.weekly_due(now), "cleaner: weekly cleanup is opt in")
+	Settings.set_value("cleaner_weekly", true)
+	Settings.set_value("cleaner_last_weekly", {"time": now, "count": 2, "freed": 45, "skipped": 0})
+	check(not Cleaner.weekly_due(now + Cleaner.WEEK - 1) and Cleaner.weekly_due(now + Cleaner.WEEK), "cleaner: weekly interval persists")
+	Settings.set_value("cleaner_weekly", false)
+	Cleaner._on_scanned({"ok": true, "apps": [], "tweaks": []}, true)
+	check(not Cleaner.has_scan(), "cleaner: background watch cannot replace a full scan")
 	var cl: ShellWindow = main.open_app(&"cleaner")
 	await _wait(0.4)
 	check(cl != null and cl.body.get_child(0) is CleanerApp, "cleaner: opens")
@@ -817,7 +869,23 @@ func _ui_tests() -> void:
 	Cleaner.want_startup(steam, false)
 	check(Cleaner.picks.get(Cleaner.startup_key(steam)) == false and not Cleaner.startup_wanted(steam), "cleaner: startup switch")
 	check(Cleaner.needs_admin(), "cleaner: a restore point asks Windows once")
-	Cleaner.apply_picks()
+	cleaner._select_all_apps()
+	check(Cleaner.is_picked("app:SpotifyAB.SpotifyMusic"), "cleaner: all apps includes optional catalog entries")
+	cleaner._pick_group("apps", true)
+	cleaner._review()
+	await _wait(0.3)
+	var review := main.overlay_layer.get_child(-1) as CleanerApp.CleanupReview
+	check(review != null and review.lines.size() == Cleaner.picks.size() and review._cancel.has_focus(), "cleaner: review lists each change and focuses cancel")
+	if review:
+		review.close()
+	await _wait(0.3)
+	check(Cleaner.history.is_empty() and not Cleaner.busy(), "cleaner: cancel applies nothing")
+	cleaner._review()
+	var approved := main.overlay_layer.get_child(-1) as CleanerApp.CleanupReview
+	if approved:
+		approved._confirm.pressed.emit()
+	else:
+		Cleaner.apply_picks()
 	await _cleaner_idle()
 	check(Cleaner.history.size() == 1 and cleaner._page == "result", "cleaner: apply keeps a record")
 	var still := false
@@ -1022,7 +1090,9 @@ func _ui_tests() -> void:
 	Updater.state = was_state
 	main.show_update()
 	main.show_patch_notes()
-	main.toasts.show_toast("Smoke toast", &"success")
+	for n in 8:
+		main.toasts.show_toast("Smoke toast %d" % n, &"success")
+	check(main.toasts._stack.get_child_count() == 4, "toasts: burst is bounded within the same frame")
 	await _wait(0.90)
 	check(Icons.tex("play", 24) != null and Icons.tex("leaf", 24) != null, "ui: icons render")
 	for m in get_tree().get_nodes_in_group("modal"):

@@ -128,6 +128,8 @@ func _refresh() -> void:
 
 
 func _process(delta: float) -> void:
+	if _holds == 0 and (Host.fullscreen_app or get_tree().root.mode == Window.MODE_MINIMIZED):
+		return
 	_since += delta
 	_light_t -= delta
 	if _since < 1.0 / (ECO_HZ if _eco() else FULL_HZ) - 0.002:
@@ -303,6 +305,8 @@ func _resize() -> void:
 	var s := Vector2(get_tree().root.size)
 	if s.x < 64.0 or s.y < 36.0:
 		s = Vector2(1920, 1080)
+	if _eco():
+		s = (s * minf(1.0, minf(1600.0 / s.x, 900.0 / s.y))).round()
 	_size = s
 	var aspect := s.x / s.y
 	_vp.size = Vector2i(s)

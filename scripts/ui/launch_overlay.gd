@@ -146,6 +146,9 @@ func success() -> void:
 	if _done:
 		return
 	_started = true
+	# A later game detection must never minimise a window the user returned to.
+	if not Shell.native and Settings.get_value("minimize_for_games") and not App.smoke_test:
+		get_tree().root.mode = Window.MODE_MINIMIZED
 	_elapsed = 0.0
 	create_tween().tween_property(_status, "modulate:a", 1.0, 0.4)
 	if Host.available and not Host.mocked:
@@ -202,8 +205,6 @@ func hand_off() -> void:
 	_done = true
 	_watching = false
 	remove_from_group("modal")
-	if Settings.get_value("minimize_for_games") and not App.smoke_test:
-		get_window().mode = Window.MODE_MINIMIZED
 	var t := create_tween().set_parallel(true)
 	t.tween_method(_set_progress, _progress, 1.0, 0.25).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
 	t.tween_property(self, "modulate:a", 0.0, 0.35).set_delay(0.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)

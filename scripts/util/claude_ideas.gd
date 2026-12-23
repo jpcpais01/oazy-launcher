@@ -49,7 +49,8 @@ func _ready() -> void:
 	_timer.one_shot = true
 	_timer.timeout.connect(_run)
 	add_child(_timer)
-	var saved: Variant = JSON.parse_string(FileAccess.get_file_as_string(DIR.path_join("idea.json")))
+	var path := DIR.path_join("idea.json")
+	var saved: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
 	if saved is Dictionary and str(saved.get("idea", "")) != "":
 		current = saved
 	Settings.changed.connect(func(key: String, _v: Variant) -> void:

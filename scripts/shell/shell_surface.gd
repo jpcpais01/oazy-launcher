@@ -25,6 +25,9 @@ var root: Root
 const PARKED := [Vector2(-8, -8), Vector2(-2, -8), Vector2(-2, -2), Vector2(-8, -2)]
 ## Up as an OS window but showing nothing (see the class notes).
 var parked := false
+var _last_rects: Array[Rect2] = []
+var _last_scale := -1.0
+var _outline := PackedVector2Array()
 var _poly := PackedVector2Array([Vector2(-1, -1)])
 var _styled_id := DisplayServer.INVALID_WINDOW_ID
 ## The foreground window when this layer last lifted itself (see _on_windows).
@@ -70,6 +73,7 @@ func _ready() -> void:
 		if not visible:
 			os_focused = false
 			parked = false
+			_styled_id = DisplayServer.INVALID_WINDOW_ID
 			# Godot remembers the last OS window's state for the next one. A
 			# screen-sized window counts as fullscreen to it, and a window
 			# made fullscreen is never made always-on-top: the taskbar came
@@ -78,6 +82,8 @@ func _ready() -> void:
 			always_on_top = on_top
 		if visible:
 			_shown_at = Time.get_ticks_msec()
+			if not parked:
+				RenderingServer.viewport_set_active(get_viewport_rid(), true)
 			_on_new_window()
 	)
 
@@ -222,7 +228,11 @@ func _update_shape(force_show: bool) -> void:
 				visible = false
 			return
 		_unpark()
-	var poly := PackedVector2Array() if full else Shell.union_polygon(rects, Shell.scale)
+	if not full and (rects != _last_rects or _last_scale != Shell.scale):
+		_last_rects = rects
+		_last_scale = Shell.scale
+		_outline = Shell.union_polygon(rects, Shell.scale)
+	var poly := PackedVector2Array() if full else _outline
 	if not full and poly.is_empty():
 		# Up but empty (held for a menu): an empty polygon would mean "the
 		# whole window takes clicks", so keep a single pixel instead.

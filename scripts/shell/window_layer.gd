@@ -8,6 +8,7 @@ signal changed
 var main: Node
 var reserved_bottom := 92.0
 var _ghost: Panel
+var _preview_tween: Tween
 
 
 func _ready() -> void:
@@ -28,6 +29,8 @@ func _ready() -> void:
 				activate(top_window())
 		)
 		surface.focus_exited.connect(deactivate_all)
+	else:
+		get_window().focus_exited.connect(deactivate_all)
 
 
 ## The part of the screen this layer keeps in shell mode: each open window
@@ -58,7 +61,7 @@ func windows() -> Array[ShellWindow]:
 
 func find(ref: String) -> ShellWindow:
 	for w in windows():
-		if w.app_ref == ref:
+		if w.app_ref == ref and not w._closing:
 			return w
 	return null
 
@@ -80,7 +83,7 @@ func open_window(win: ShellWindow, want: Vector2) -> ShellWindow:
 	win.restore_rect = Rect2(pos, sz)
 	win.closed.connect(func(_w: ShellWindow) -> void:
 		var top := top_window()
-		if top:
+		if top and _w.active:
 			activate(top)
 		changed.emit()
 	)
@@ -92,7 +95,7 @@ func open_window(win: ShellWindow, want: Vector2) -> ShellWindow:
 
 
 func activate(win: ShellWindow) -> void:
-	if win == null:
+	if not is_instance_valid(win) or win._closing:
 		return
 	if win.minimized:
 		win.unminimize()
@@ -111,7 +114,7 @@ func deactivate_all() -> void:
 
 func active_window() -> ShellWindow:
 	for w in windows():
-		if w.active and not w.minimized:
+		if w.active and not w.minimized and not w._closing:
 			return w
 	return null
 
@@ -129,7 +132,7 @@ func press_at(global_pos: Vector2) -> bool:
 	var list := windows()
 	for i in range(list.size() - 1, -1, -1):
 		var w := list[i]
-		if w.visible and not w.minimized and w.get_global_rect().grow(4.0).has_point(global_pos):
+		if w.visible and not w.minimized and not w._closing and w.get_global_rect().grow(4.0).has_point(global_pos):
 			if not w.active:
 				activate(w)
 			return true
@@ -145,30 +148,34 @@ func minimize_target(ref: String) -> Vector2:
 
 
 func show_snap_preview(r: Rect2) -> void:
+	if _preview_tween and _preview_tween.is_valid():
+		_preview_tween.kill()
 	if r.has_area():
 		if not _ghost.visible:
 			_ghost.position = r.position + r.size / 2.0
 			_ghost.size = Vector2.ZERO
 			_ghost.visible = true
-		var t := create_tween().set_parallel(true).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-		t.tween_property(_ghost, "position", r.position, 0.22)
-		t.tween_property(_ghost, "size", r.size, 0.22)
+		_preview_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+		_preview_tween.tween_property(_ghost, "position", r.position, 0.22)
+		_preview_tween.tween_property(_ghost, "size", r.size, 0.22)
 	else:
 		_ghost.visible = false
 
 
 func minimize_all() -> void:
 	for w in windows():
-		if not w.minimized:
+		if not w.minimized and not w._closing:
 			w.minimize()
 
 
-func _fit_windows() -> void:
+func fit_rect(r: Rect2) -> Rect2:
 	var w := work_rect()
-	for win in windows():
-		if win.maximized:
-			win.set_rect(w)
-		elif not win.minimized:
-			var r := Rect2(win.position, win.size.min(w.size))
-			r.position = r.position.clamp(w.position, w.end - Vector2(120, 60))
-			win.set_rect(r)
+	r.size = r.size.min(w.size).max(ShellWindow.MIN_SIZE.min(w.size))
+	r.position = r.position.clamp(w.position, w.end - r.size)
+	return r
+
+
+func _fit_windows() -> void:
+	if work_rect().has_area():
+		for win in windows():
+			win.refit()

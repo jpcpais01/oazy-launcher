@@ -133,7 +133,7 @@ func run() -> void:
 		Settings.set_value("first_scan_done", true)
 		Library.import_stores()
 		var waited := 0.0
-		while Library.importing and waited < 4.0 and not _skip:
+		while Library.importing and waited < MIN_TIME and not _skip:
 			await get_tree().process_frame
 			waited += get_process_delta_time()
 
@@ -144,18 +144,7 @@ func run() -> void:
 	if not warm.is_empty():
 		Art.get_art(str(warm[0]["id"]), &"hero")
 		Art.get_art(str(warm[0]["id"]), &"logo")
-	var waited_art := 0.0
-	while waited_art < 0.9 and not fast and not _skip:
-		var all_done := true
-		for e in warm:
-			if not Art.is_resolved(str(e["id"]), &"cover"):
-				all_done = false
-				break
-		if all_done:
-			break
-		await get_tree().process_frame
-		waited_art += get_process_delta_time()
-
+	# Art updates its subscribers asynchronously, including on a slow network.
 	_step("Almost there", 0.85)
 	if Settings.get_value("auto_check_updates") and App.is_packaged() and not fast:
 		Updater.check()

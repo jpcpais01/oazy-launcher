@@ -1,7 +1,7 @@
 class_name CleanerApp
 extends Control
 ## The Cleaner window: looks the PC over, shows what's worth changing, applies
-## only what you pick and keeps every change ready to undo (see Cleaner).
+## only what you pick and records the results in History.
 
 const ORB := preload("res://shaders/cleaner_orb.gdshader")
 const SIDEBAR := 236.0
@@ -19,12 +19,12 @@ const TINTS := {
 	"perf": Color("4fe0a5"), "privacy": Color("b597ff"), "history": Color("9aa6bd"),
 }
 const HEADINGS := {
-	"apps": ["Bloatware", "Apps that came with Windows or snuck in later. Removing one only takes it off your account, and Undo brings it back."],
+	"apps": ["Bloatware", "Apps that came with Windows or snuck in later. Removal affects your account and may erase app data. Reinstallation may require the Store."],
 	"startup": ["Startup apps", "Everything that starts when you sign in. Turning one off doesn't remove it, it just waits until you open it."],
-	"junk": ["Junk files", "Leftovers that are safe to clear. Files used in the last day are always kept."],
+	"junk": ["Junk files", "Review files and caches before clearing them. Deletion is permanent."],
 	"perf": ["Performance", "Settings that make Windows faster and smoother, especially in games."],
 	"privacy": ["Privacy", "Settings that stop Windows sharing your data and showing you ads."],
-	"history": ["History", "Every cleanup Oazy has made on this PC. Undo puts things back exactly as they were."],
+	"history": ["History", "Review previous changes and undo supported actions. Deleted files cannot be restored."],
 }
 
 var main: Node
@@ -45,6 +45,7 @@ var _width := 900.0
 
 
 func _ready() -> void:
+	add_to_group("cleaner_window")
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var root := Kit.hbox(0)
@@ -91,6 +92,10 @@ func _ready() -> void:
 		_sync_all()
 	)
 	Cleaner.selection_changed.connect(_sync_all)
+	Settings.changed.connect(func(key: String, _value: Variant) -> void:
+		if key in ["cleaner_watch", "cleaner_weekly"]:
+			_sync_all()
+	)
 	Cleaner.applied.connect(func(run: Dictionary) -> void:
 		if run.get("ok", false):
 			_result = run
@@ -111,7 +116,7 @@ func _ready() -> void:
 		_page = "busy"
 	_render()
 	# Looking is harmless, so the first open starts right away.
-	if not Cleaner.has_scan() and not Cleaner.busy() and (not App.smoke_test or App.screenshot_dir != ""):
+	if (not Cleaner.has_scan() or Cleaner.needs_refresh) and (not App.smoke_test or App.screenshot_dir != ""):
 		Cleaner.start_scan()
 
 
@@ -146,7 +151,7 @@ func _build_sidebar() -> Control:
 	pv.add_child(ph)
 	ph.add_child(Kit.icon_rect("shield", 16, App.SUCCESS))
 	ph.add_child(Kit.label("Safe by design", 14, 700, App.TEXT))
-	var pt := Kit.label("Nothing changes until you press Apply. Defender, Windows Update and drivers are never touched, and every change can be undone.", 12, 500, App.TEXT_MUTE)
+	var pt := Kit.label("Review your picks before applying. Defender, Windows Update and drivers stay protected.", 12, 500, App.TEXT_MUTE)
 	pt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pv.add_child(pt)
 	return m
@@ -266,9 +271,78 @@ func _build_bar() -> Control:
 	rp.add_child(_bar_restore)
 	_bar_apply = FxButton.make("Apply", "check", FxButton.Style.PRIMARY, 46)
 	_bar_apply.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_bar_apply.pressed.connect(func() -> void: Cleaner.apply_picks())
+	_bar_apply.pressed.connect(_review)
 	row.add_child(_bar_apply)
 	return m
+
+
+func _review() -> void:
+	if Cleaner.busy() or Cleaner.picks.is_empty() or main.modal_open():
+		return
+	var picks := Cleaner.picks.duplicate()
+	var report := Cleaner.scan
+	var restore := Cleaner.restore_point
+	var dialog := CleanupReview.new()
+	for row in report.get("apps", []):
+		if picks.has("app:" + str(row.pkg)):
+			dialog.lines.append("Remove app · " + str(row.name))
+	for row in report.get("startup", []):
+		var key := Cleaner.startup_key(row)
+		if picks.has(key):
+			dialog.lines.append(("Enable at startup · " if picks[key] else "Disable at startup · ") + str(row.name))
+	for row in report.get("tweaks", []):
+		if picks.has("tweak:" + str(row.id)):
+			dialog.lines.append("Change setting · " + str(row.name))
+	for row in report.get("junk", []):
+		if picks.has("junk:" + str(row.id)):
+			dialog.lines.append("Permanently clear · " + str(row.name))
+	if dialog.lines.size() != picks.size():
+		dialog.free()
+		App.toast("These selections are out of date. Scan again before applying.", &"error")
+		return
+	dialog.title = "Review cleanup"
+	dialog.message = "Cleared files are gone permanently. Removing an app can erase its data. You may need the Store to reinstall it."
+	if restore:
+		dialog.message += " Oazy will request a restore point."
+	dialog.danger = true
+	dialog.confirm_text = "Apply %d" % picks.size()
+	dialog.on_confirm = func() -> void:
+		if Cleaner.busy() or not is_same(report, Cleaner.scan) or picks != Cleaner.picks or restore != Cleaner.restore_point:
+			App.toast("The selection changed. Review it again before applying.", &"error")
+			return
+		Cleaner.apply_picks()
+	main.overlay_layer.add_child(dialog)
+
+
+class CleanupReview extends ConfirmDialog:
+	var lines := PackedStringArray()
+	var _cancel: Button
+
+	func _build() -> void:
+		width = minf(600.0, get_viewport_rect().size.x - 32.0)
+		card.custom_minimum_size.x = width
+		super()
+		var row := content.get_child(-1)
+		_cancel = row.get_child(0)
+		var scroll := ScrollContainer.new()
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		scroll.custom_minimum_size.y = clampf(get_viewport_rect().size.y - 360.0, 80.0, 300.0)
+		content.add_child(scroll)
+		content.move_child(row, -1)
+		var list := Kit.vbox(10)
+		list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.add_child(list)
+		for line in lines:
+			var label := Kit.label(line, 15, 500, App.TEXT)
+			label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			list.add_child(label)
+
+	func _focus_first() -> void:
+		_cancel.grab_focus()
+
+	func close() -> void:
+		_confirm.disabled = true
+		super()
 
 
 func _sync_bar() -> void:
@@ -288,9 +362,9 @@ func _sync_bar() -> void:
 			parts.append("Frees %s" % Fmt.bytes(free))
 		if Cleaner.needs_admin():
 			parts.append("Windows asks once")
-		parts.append("Undo any time")
+		parts.append("Review before applying")
 		_bar_sub.text = "  ·  ".join(parts)
-	_bar_apply.text = "Apply" if n == 0 else "Apply %d" % n
+	_bar_apply.text = "Review" if n == 0 else "Review %d" % n
 	_bar_apply.disabled = n == 0 or Cleaner.busy()
 
 
@@ -309,7 +383,7 @@ func _on_state() -> void:
 			_render()
 		elif _phase_label:
 			_phase_label.text = Cleaner.phase
-	elif Cleaner.state == &"scanning" and _page == "overview":
+	elif _page == "overview" and Cleaner.state == &"scanning":
 		_render()
 	_sync_bar()
 
@@ -450,7 +524,7 @@ func _render_overview() -> void:
 		wr.add_child(Kit.icon_rect("alert", 18, App.WARNING))
 		var names := Cleaner.came_back.slice(0, 4)
 		var more := Cleaner.came_back.size() - names.size()
-		var wl := Kit.label("Windows brought back %s%s. They're picked again below." % [_sentence(PackedStringArray(names)), " and %d more" % more if more > 0 else ""], 14, 600, App.TEXT)
+		var wl := Kit.label("Windows brought back %s%s. Review these items below." % [_sentence(PackedStringArray(names)), " and %d more" % more if more > 0 else ""], 14, 600, App.TEXT)
 		wl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		wl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		wr.add_child(wl)
@@ -466,24 +540,34 @@ func _render_overview() -> void:
 			grid.add_child(_tile(spec[0], spec[1], spec[2]))
 
 	_page_box.add_child(Kit.spacer(0, 4))
+	_maintenance_row("cleaner_watch", "Keep watch", "Check daily for removed apps and settings that Windows brought back.", "shield")
+	var detail := "While Oazy is running, permanently delete .tmp and .temp files older than 7 days in your local Temp folder. Subfolders are left alone."
+	var last: Dictionary = Settings.get_value("cleaner_last_weekly")
+	if not last.is_empty():
+		detail += "\nLast run %s · %d files · %s freed · %d skipped" % [Time.get_date_string_from_unix_time(int(last.time)), int(last.count), Fmt.bytes(int(last.freed)), int(last.skipped)]
+	_maintenance_row("cleaner_weekly", "Weekly cleanup", detail, "broom")
+
+
+func _maintenance_row(key: String, title: String, detail: String, icon: String) -> void:
 	var watch := PanelContainer.new()
 	watch.add_theme_stylebox_override("panel", Kit.box(Color(1, 1, 1, 0.04), 18, Color(1, 1, 1, 0.06), 1, 20, 14))
 	_page_box.add_child(watch)
 	var wrow := Kit.hbox(14)
 	watch.add_child(wrow)
-	var wic := _glyph_tile("shield", App.SUCCESS, 40)
+	var wic := _glyph_tile(icon, App.SUCCESS, 40)
 	wrow.add_child(wic)
 	var wt := Kit.vbox(2)
 	wt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wt.alignment = BoxContainer.ALIGNMENT_CENTER
 	wrow.add_child(wt)
-	wt.add_child(Kit.label("Keep watch", 16, 600, App.TEXT))
-	var wd := Kit.label("A couple of minutes after Oazy starts, it quietly checks whether Windows brought anything back, and tells you.", 13, 500, App.TEXT_MUTE)
+	wt.add_child(Kit.label(title, 16, 600, App.TEXT))
+	var wd := Kit.label(detail, 13, 500, App.TEXT_MUTE)
 	wd.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	wt.add_child(wd)
 	var sw := ToggleSwitch.new()
-	sw.set_on(bool(Settings.get_value("cleaner_watch")))
-	sw.toggled.connect(func(on: bool) -> void: Settings.set_value("cleaner_watch", on))
+	sw.set_on(bool(Settings.get_value(key)))
+	_syncs.append(func() -> void: sw.set_on(bool(Settings.get_value(key))))
+	sw.toggled.connect(func(on: bool) -> void: Settings.set_value(key, on))
 	wrow.add_child(sw)
 
 
@@ -545,7 +629,7 @@ func _tile(id: String, title: String, glyph: String) -> Control:
 					cap = "nothing left to change"
 			"history":
 				big = str(Cleaner.history.size())
-				cap = "cleanups you can undo" if Cleaner.history.size() != 1 else "cleanup you can undo"
+				cap = "cleanups recorded" if Cleaner.history.size() != 1 else "cleanup recorded"
 	var bl := Kit.label(big, 28, 700, Color.WHITE, true)
 	col.add_child(bl)
 	var row := Kit.hbox(6)
@@ -684,7 +768,7 @@ func _render_history() -> void:
 	_heading("history")
 	var list := _card()
 	if Cleaner.history.is_empty():
-		_empty(list, "Nothing yet. Everything you change shows up here, ready to undo.")
+		_empty(list, "Nothing yet. Your manual cleanups will appear here.")
 		return
 	for run in Cleaner.history:
 		var r: Dictionary = run
@@ -855,6 +939,11 @@ func _heading(id: String, picks: bool = false) -> void:
 		rec.add_theme_font_size_override("font_size", 13)
 		rec.pressed.connect(func() -> void: _pick_group(id, true))
 		chips.add_child(rec)
+		if id == "apps":
+			var all := FxButton.make("All apps", "", FxButton.Style.CHIP, 36)
+			all.add_theme_font_size_override("font_size", 13)
+			all.pressed.connect(_select_all_apps)
+			chips.add_child(all)
 		var none := FxButton.make("None", "", FxButton.Style.CHIP, 36)
 		none.add_theme_font_size_override("font_size", 13)
 		none.pressed.connect(func() -> void: _pick_group(id, false))
@@ -867,6 +956,12 @@ func _glyph_of(id: String) -> String:
 		if spec[0] == id:
 			return spec[2]
 	return "dot"
+
+
+func _select_all_apps() -> void:
+	for a in Cleaner.scan.get("apps", []):
+		Cleaner.picks["app:" + str(a.pkg)] = true
+	Cleaner.selection_changed.emit()
 
 
 ## Ticks a section's recommended picks (or clears the section).

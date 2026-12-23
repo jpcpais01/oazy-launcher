@@ -75,14 +75,16 @@ func show_toast(text: String, kind: StringName = &"info", action: Callable = Cal
 		row.add_child(go)
 	_stack.add_child(card)
 	while _stack.get_child_count() > 4:
-		_stack.get_child(0).queue_free()
+		var oldest := _stack.get_child(0)
+		_stack.remove_child(oldest)
+		oldest.queue_free()
 	card.modulate.a = 0.0
 	await get_tree().process_frame
-	if not is_instance_valid(card):
+	if not is_instance_valid(card) or card.is_queued_for_deletion():
 		return
 	card.pivot_offset = card.size / 2.0
 	card.scale = Vector2.ONE * 0.97
-	var t := create_tween().set_parallel(true).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	var t := card.create_tween().set_parallel(true).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 	t.tween_property(card, "modulate:a", 1.0, 0.2)
 	t.tween_property(card, "scale", Vector2.ONE, 0.3)
 	await get_tree().create_timer(6.0 if action.is_valid() else 3.6).timeout
@@ -93,7 +95,7 @@ func _dismiss(card: Control) -> void:
 	if not is_instance_valid(card) or card.has_meta("leaving"):
 		return
 	card.set_meta("leaving", true)
-	var t := create_tween().set_parallel(true).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	var t := card.create_tween().set_parallel(true).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
 	t.tween_property(card, "modulate:a", 0.0, 0.25)
 	t.tween_property(card, "scale", Vector2.ONE * 0.95, 0.25)
 	t.chain().tween_callback(card.queue_free)

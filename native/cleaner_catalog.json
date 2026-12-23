@@ -62,6 +62,13 @@
 		{"id": "Microsoft.YourPhone", "name": "Phone Link", "desc": "Texts and calls from your phone on your PC.", "rec": false},
 		{"id": "Microsoft.GamingApp", "name": "Xbox", "desc": "Needed for PC Game Pass.", "rec": false},
 		{"id": "Microsoft.XboxGamingOverlay", "name": "Xbox Game Bar", "desc": "Win + G overlay for captures and party chat.", "rec": false},
+		{"id": "AD2F1837.HPJumpStarts", "name": "HP JumpStarts", "desc": "Welcome screens, setup tips and offers for HP PCs.", "rec": false},
+		{"id": "AD2F1837.HPRegistration", "name": "HP Registration", "desc": "Product registration reminders.", "rec": false},
+		{"id": "DB6EA5DB.MediaSuiteEssentialsforDell", "name": "Media Suite Essentials for Dell", "desc": "CyberLink media tools bundled with some Dell PCs.", "rec": false},
+		{"id": "E046963F.LenovoWelcome", "name": "Lenovo Welcome", "desc": "First-run assistant and promotional offers.", "rec": false},
+		{"id": "AcerIncorporated.AcerCollectionS", "name": "Acer Collection S", "desc": "Promoted games and app recommendations.", "rec": false},
+		{"id": "AcerIncorporated.AcerProductRegistration", "name": "Acer Product Registration", "desc": "Registers the PC with Acer.", "rec": false},
+		{"id": "Booking.comPartnerEdition.Booking.comPartnerEdition", "name": "Booking.com", "desc": "Promotional travel booking shortcut.", "rec": false},
 		{"id": "SpotifyAB.SpotifyMusic", "name": "Spotify", "desc": "Keep it if you listen on Spotify.", "rec": false}
 	],
 	"protected": [

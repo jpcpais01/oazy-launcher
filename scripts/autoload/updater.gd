@@ -53,7 +53,7 @@ func _ready() -> void:
 
 
 func can_install() -> bool:
-	return App.is_packaged() and App.is_windows()
+	return not App.smoke_test and App.is_packaged() and App.is_windows()
 
 
 # --- Checking ----------------------------------------------------------------------
@@ -82,10 +82,16 @@ func _on_check_completed(result: int, code: int, _headers_in: PackedStringArray,
 	if code != 200:
 		_fail("GitHub answered with HTTP %d." % code)
 		return
-	var data: Variant = JSON.parse_string(body.get_string_from_utf8())
-	var had := str(latest.get("version", ""))
-	apply_releases(data, App.version)
-	if _before_check == &"ready" and str(latest.get("version", "")) == had:
+	var payload := JSON.new()
+	if payload.parse(body.get_string_from_utf8()) != OK or not payload.data is Array:
+		_fail("GitHub sent an unreadable release list. Please try again.")
+		return
+	var prior := latest
+	apply_releases(payload.data, App.version)
+	if releases.is_empty():
+		_fail("No compatible Windows releases were found. Please check again later.")
+		return
+	if _before_check == &"ready" and not latest.is_empty() and FileAccess.file_exists(UPDATE_DIR.path_join(App.EXE_NAME)) and latest == prior:
 		# Nothing newer than what's already downloaded and verified.
 		_set_state(&"ready")
 		return
@@ -106,7 +112,7 @@ func apply_releases(data: Variant, current: String) -> void:
 		var assets: Variant = r.get("assets", [])
 		if assets is Array:
 			for a in assets:
-				if a is Dictionary and str(a.get("name", "")).to_lower().ends_with(".exe"):
+				if a is Dictionary and a.get("name") == App.EXE_NAME and str(a.get("browser_download_url", "")).begins_with("https://") and int(a.get("size", 0)) > 0:
 					asset = a
 					break
 		if asset.is_empty():
@@ -149,7 +155,7 @@ func combined_notes(list: Array[Dictionary] = []) -> String:
 # --- Downloading -------------------------------------------------------------------
 
 func download() -> void:
-	if latest.is_empty() or state == &"downloading":
+	if latest.is_empty() or state in [&"checking", &"downloading", &"installing"]:
 		return
 	DirAccess.make_dir_recursive_absolute(UPDATE_DIR)
 	_part_path = UPDATE_DIR.path_join(App.EXE_NAME + ".part")
@@ -206,7 +212,9 @@ func _on_download_completed(result: int, code: int, _h: PackedStringArray, _b: P
 	var final_path := UPDATE_DIR.path_join(App.EXE_NAME)
 	if FileAccess.file_exists(final_path):
 		DirAccess.remove_absolute(final_path)
-	DirAccess.rename_absolute(_part_path, final_path)
+	if DirAccess.rename_absolute(_part_path, final_path) != OK:
+		_fail("Couldn’t save the verified update. Check your disk space and try again.")
+		return
 	var total := int(latest.get("size", 0))
 	progress.emit(total, total, 0.0)
 	_set_state(&"ready")
@@ -224,6 +232,8 @@ static func verify_file(path: String, expected_size: int, digest: String) -> Str
 		return "The download was incomplete (%s of %s)." % [Fmt.bytes(length), Fmt.bytes(expected_size)]
 	if header.size() < 2 or header[0] != 0x4D or header[1] != 0x5A:
 		return "The download isn't a Windows program. It was discarded."
+	if digest != "" and not digest.begins_with("sha256:"):
+		return "Unsupported download checksum."
 	if digest.begins_with("sha256:"):
 		var want := digest.substr(7).to_lower()
 		if FileAccess.get_sha256(path).to_lower() != want:
@@ -247,16 +257,25 @@ func install() -> void:
 	await get_tree().create_timer(INSTALL_GRACE).timeout
 	var exe := OS.get_executable_path()
 	var fresh := ProjectSettings.globalize_path(UPDATE_DIR.path_join(App.EXE_NAME))
+	var problem := verify_file(fresh, int(latest["size"]), str(latest["digest"]))
+	if problem != "":
+		_fail(problem)
+		return
 	var old := exe + ".old"
 	if FileAccess.file_exists(old):
 		DirAccess.remove_absolute(old)
 	# Windows lets us rename a running exe, so swap in place and relaunch.
 	if DirAccess.rename_absolute(exe, old) == OK:
-		if DirAccess.copy_absolute(fresh, exe) == OK:
-			OS.create_process(exe, [])
+		if DirAccess.copy_absolute(fresh, exe) == OK and OS.create_process(exe, []) > 0:
 			get_tree().quit()
 			return
-		DirAccess.rename_absolute(old, exe)
+		if FileAccess.file_exists(exe):
+			DirAccess.remove_absolute(exe)
+		if DirAccess.rename_absolute(old, exe) != OK:
+			_fail("Couldn’t restore the previous version. The backup is at " + old)
+			return
+		_fail("Couldn’t start the new version. Oazy restored your previous version.")
+		return
 	_install_elevated(exe, fresh)
 
 

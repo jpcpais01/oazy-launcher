@@ -26,6 +26,9 @@ var _title_label: Label
 var _icon: AppIcon
 var _max_btn: FxButton
 var _anim: Tween
+var _geometry: Tween
+var _destination := Rect2()
+var _side := ""
 var _dragging := false
 var _drag_from := Vector2.ZERO
 var _rect_from := Rect2()
@@ -111,6 +114,11 @@ func _chrome_button(icon_name: String, tip: String) -> FxButton:
 
 func set_active(on: bool) -> void:
 	active = on
+	if not on:
+		_end_drag()
+		var focus := get_viewport().gui_get_focus_owner()
+		if focus and is_ancestor_of(focus):
+			focus.release_focus()
 	if _title_label:
 		_title_label.add_theme_color_override("font_color", App.TEXT if on else App.TEXT_MUTE)
 	if _glass:
@@ -144,6 +152,8 @@ func close() -> void:
 	if _closing:
 		return
 	_closing = true
+	_end_drag()
+	_finish_geometry()
 	Sfx.play(&"back")
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pivot_offset = size / 2.0
@@ -162,7 +172,9 @@ func minimize() -> void:
 		return
 	# A picture first, so Alt+Tab still shows what's in it while it's away.
 	snapshot()
+	_finish_geometry()
 	minimized = true
+	set_active(false)
 	Sfx.play(&"back", 1.1)
 	var target := layer.minimize_target(app_ref) if layer else Vector2(size.x / 2.0, 2000.0)
 	pivot_offset = size / 2.0
@@ -181,14 +193,14 @@ func minimize() -> void:
 
 
 func unminimize() -> void:
-	if not minimized:
+	if not minimized or _closing:
 		return
 	minimized = false
 	visible = true
 	var back: Vector2 = get_meta("min_from", position)
 	_kill_anim()
 	_anim = create_tween().set_parallel(true).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
-	_anim.tween_property(self, "position", back, 0.34)
+	set_rect(Rect2(back, size), true)
 	_anim.tween_property(self, "scale", Vector2.ONE, 0.32)
 	_anim.tween_property(self, "modulate:a", 1.0, 0.2)
 	Sfx.play(&"open", 1.1)
@@ -224,19 +236,60 @@ func _kill_anim() -> void:
 
 # --- Geometry ---------------------------------------------------------------------------
 
+# Visibility and geometry animate independently. Interrupted moves must
+# preserve their destination, especially during a quick restore/minimise.
+func _finish_geometry() -> void:
+	if _geometry and _geometry.is_valid():
+		_geometry.kill()
+		position = _destination.position
+		size = _destination.size
+
+
 func set_rect(r: Rect2, animate: bool = false) -> void:
+	if _geometry and _geometry.is_valid():
+		_geometry.kill()
 	r.size = r.size.max(MIN_SIZE)
-	if not animate:
+	if layer:
+		r = layer.fit_rect(r)
+	if minimized:
+		set_meta("min_from", r.position)
+		size = r.size
+	elif not animate:
 		position = r.position
 		size = r.size
+	else:
+		_destination = r
+		_geometry = create_tween().set_parallel(true).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+		_geometry.tween_property(self, "position", r.position, 0.32)
+		_geometry.tween_property(self, "size", r.size, 0.32)
+
+
+func refit() -> void:
+	if _closing:
 		return
-	_kill_anim()
-	_anim = create_tween().set_parallel(true).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-	_anim.tween_property(self, "position", r.position, 0.32)
-	_anim.tween_property(self, "size", r.size, 0.32)
+	_end_drag()
+	_finish_geometry()
+	restore_rect = layer.fit_rect(restore_rect)
+	var origin: Vector2 = get_meta("min_from", position) if minimized else position
+	var r := _snap_rect(_side) if _side != "" else Rect2(origin, size)
+	if maximized and _side != "":
+		restore_rect = r
+	set_rect(layer.work_rect() if maximized else r)
+
+
+func _end_drag() -> void:
+	_dragging = false
+	_resize_edge = -1
+	if _snap != "":
+		_snap = ""
+		layer.show_snap_preview(Rect2())
 
 
 func toggle_maximize() -> void:
+	if _closing or minimized:
+		return
+	_end_drag()
+	_finish_geometry()
 	if maximized:
 		maximized = false
 		set_rect(restore_rect, true)
@@ -250,11 +303,14 @@ func toggle_maximize() -> void:
 
 
 func _on_bar_input(event: InputEvent) -> void:
+	if minimized or _closing:
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed and event.double_click:
 			_dragging = false
 			toggle_maximize()
 		elif event.pressed:
+			_finish_geometry()
 			_dragging = true
 			_drag_from = get_global_mouse_position()
 			_rect_from = Rect2(position, size)
@@ -270,14 +326,14 @@ func _on_bar_input(event: InputEvent) -> void:
 			var k := (_drag_from.x - _rect_from.position.x) / maxf(_rect_from.size.x, 1.0)
 			maximized = false
 			_max_btn.icon = Icons.tex("maximize", 16, Color.WHITE)
-			_kill_anim()
+			_max_btn.tooltip_text = "Maximise"
 			size = restore_rect.size
 			_rect_from = Rect2(Vector2(mouse.x - restore_rect.size.x * k, _rect_from.position.y), restore_rect.size)
 			_drag_from = mouse
 		if not maximized:
 			var p := _rect_from.position + (mouse - _drag_from)
-			p.y = maxf(p.y, 0.0)
-			position = p
+			_side = ""
+			position = layer.fit_rect(Rect2(p, size)).position if layer else p
 			_update_snap(mouse)
 		_bar.accept_event()
 
@@ -313,9 +369,11 @@ func _snap_rect(s: String) -> Rect2:
 func _finish_snap() -> void:
 	if _snap == "":
 		return
+	_side = "" if _snap == "max" else _snap
 	restore_rect = _rect_from
 	if _snap == "max":
 		maximized = true
+		_max_btn.tooltip_text = "Restore"
 		_max_btn.icon = Icons.tex("restore", 16, Color.WHITE)
 	set_rect(_snap_rect(_snap), true)
 	_snap = ""
@@ -364,10 +422,11 @@ func _add_grips() -> void:
 
 
 func _on_grip_input(event: InputEvent, flags: Array, grip: Control) -> void:
-	if maximized:
+	if maximized or minimized or _closing:
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
+			_finish_geometry()
 			_resize_edge = 1
 			_drag_from = get_global_mouse_position()
 			_rect_from = Rect2(position, size)
@@ -375,6 +434,7 @@ func _on_grip_input(event: InputEvent, flags: Array, grip: Control) -> void:
 			_resize_edge = -1
 		grip.accept_event()
 	elif event is InputEventMouseMotion and _resize_edge >= 0:
+		_side = ""
 		var d := get_global_mouse_position() - _drag_from
 		var r := _rect_from
 		if int(flags[0]) == 1:

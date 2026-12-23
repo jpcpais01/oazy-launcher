@@ -60,6 +60,7 @@ var _shown := false
 var _closing := false
 var _fade := 0.0
 var _serial := 0
+var _frame: Image
 ## The largest a card can be (at the front), and the stack's geometry: the
 ## screen point the camera looks along, its focal length, where the front
 ## card's centre is (from that point, in pixels at the front) and how far
@@ -165,7 +166,14 @@ func open(back: bool = false) -> void:
 	App.switcher_open = true
 	_serial += 1
 	var serial := _serial
-	selected = (_entries.size() - 1 if back else 1) if _entries.size() > 1 else 0
+	# When the desktop itself is active there is no current card to skip.
+	var first := _entries[0]
+	var current: bool = first.has("hwnd") and first.hwnd == Host.foreground and not Host.self_foreground
+	if first.has("assistant"):
+		current = main.assistant.is_open
+	elif first.has("shell"):
+		current = first.shell.active and main.windows_in_front()
+	selected = _entries.size() - 1 if back else (1 if current and _entries.size() > 1 else 0)
 	if main:
 		main.preview.hide_preview()
 		if main.start.is_open:
@@ -193,23 +201,28 @@ func commit() -> void:
 		var a: AssistantPanel = main.assistant
 		if e.has("assistant"):
 			a.open()
-			_lift.call_deferred(Shell.hwnd_of(a))
+			_lift.call_deferred(Shell.hwnd_of(a), _serial)
 			return
 		# Going somewhere else leaves Claude, even if Windows never told its layer.
 		a.close()
-	var win: ShellWindow = e.get("shell")
-	if win != null:
-		if is_instance_valid(win) and main:
+	if e.has("shell"):
+		if is_instance_valid(e.shell) and main and not e.shell._closing:
+			var win: ShellWindow = e.shell
 			main.focus_shell_window(win)
 			# Over another app Godot can't take the foreground itself, and its
 			# focus state can lag, so the companion always lifts the layer.
-			_lift.call_deferred(Shell.hwnd_of(win))
-	else:
+			_lift.call_deferred(Shell.hwnd_of(win), _serial)
+	elif _still_open(e):
 		Host.focus(int(e["hwnd"]))
 
 
-func _lift(hwnd: int) -> void:
-	if hwnd != 0:
+func _still_open(e: Dictionary) -> bool:
+	var w := Host.get_window_info(int(e.hwnd))
+	return not w.is_empty() and int(w.get("pid", 0)) == int(e.pid)
+
+
+func _lift(hwnd: int, serial: int) -> void:
+	if hwnd != 0 and serial == _serial:
 		Host.focus(hwnd)
 
 
@@ -222,15 +235,14 @@ func close_selected() -> void:
 	if not is_open or selected >= _entries.size():
 		return
 	var e: Dictionary = _entries[selected]
-	var win: ShellWindow = e.get("shell")
 	if e.has("assistant"):
 		# Closing Claude's card puts the conversation away (it stays in past chats).
 		main.assistant.close()
 		main.assistant.new_chat()
-	elif win != null:
-		if is_instance_valid(win):
-			win.close()
-	else:
+	elif e.has("shell"):
+		if is_instance_valid(e.shell):
+			e.shell.close()
+	elif _still_open(e):
 		Host.close_window(int(e["hwnd"]))
 	_entries.remove_at(selected)
 	if selected < _cards.size():
@@ -253,24 +265,19 @@ func _collect() -> Array[Dictionary]:
 		var it := Catalog.item(ref)
 		if ref.begins_with("win:"):
 			it["name"] = Catalog.window_group_name(w)
-		out.append({"hwnd": int(w["hwnd"]), "title": str(w.get("title", "")), "item": it, "min": bool(w.get("min", false))})
+		out.append({"pid": int(w.get("pid", 0)), "hwnd": int(w["hwnd"]), "title": str(w.get("title", "")), "item": it, "min": bool(w.get("min", false))})
+		# A foreground change can arrive before Windows refreshes its Z order.
+		if int(w["hwnd"]) == Host.foreground and not Host.self_foreground:
+			var front: Dictionary = out.pop_back()
+			out.push_front(front)
 	var own: Array[Dictionary] = []
 	if main:
 		var list: Array[ShellWindow] = main.layer.windows()
 		list.reverse()
-		# One read of Oazy's windows as they are on screen, cut into a picture each.
-		var frame: Image = null
-		for win in list:
-			if not win._closing and not win.minimized and win.is_visible_in_tree() and DisplayServer.get_name() != "headless":
-				frame = win.get_viewport().get_texture().get_image()
-				break
 		for win in list:
 			if win._closing:
 				continue
 			var e := {"shell": win, "title": win.title, "item": Catalog.item(win.app_ref), "min": win.minimized}
-			var pic := win.snapshot(frame)
-			if pic:
-				e["pic"] = pic
 			if win.active:
 				own.push_front(e)
 			else:
@@ -282,7 +289,7 @@ func _collect() -> Array[Dictionary]:
 	# when you've only just left it, else after Oazy's own windows.
 	if main and main.get("assistant") != null and (main.assistant as AssistantPanel).in_switcher():
 		var a: AssistantPanel = main.assistant
-		var e := {"assistant": true, "title": a.title() if a.title() != "" else "Claude", "item": Catalog.item(ClaudeApp.REF), "min": false, "pic": a.snapshot()}
+		var e := {"assistant": true, "title": a.title() if a.title() != "" else "Claude", "item": Catalog.item(ClaudeApp.REF), "min": false}
 		var pos := mini(at + own.size(), out.size())
 		if a.is_open:
 			pos = 0
@@ -321,6 +328,7 @@ func _close(picked: bool) -> void:
 	is_open = false
 	_serial += 1
 	if not _shown:
+		_entries.clear()
 		App.switcher_open = false
 		return
 	_shown = false
@@ -338,6 +346,7 @@ func _finish_close() -> void:
 	for c in _cards:
 		(c["node"] as Node).queue_free()
 	_cards.clear()
+	_entries.clear()
 	_order.clear()
 	for n in _stage.get_children():
 		n.queue_free()
@@ -384,16 +393,32 @@ func _make_card(i: int) -> Dictionary:
 	mat.set_shader_parameter("fill", Color(0.075, 0.082, 0.095))
 	node.material = mat
 	_stage.add_child(node)
-	var live: bool = Host.available and e.get("shell") == null and not e.has("assistant") and not bool(e["min"])
+	var live: bool = Host.available and e.has("hwnd") and not bool(e["min"])
 	var c := {"node": node, "mat": mat, "slot": 0.0, "goal": 0, "exit": false, "hot": 0.0, "hover": 0.0,
 		"over": false, "size": _box, "hinv": Basis.IDENTITY, "live": live, "hwnd": int(e.get("hwnd", 0)),
-		"has_pic": false, "glyph": null, "busy": false, "since": 0.0, "failed": false}
-	var cached: Texture2D = e.get("pic") if e.has("pic") else (Host.picture_of(c["hwnd"]) if e.get("shell") == null else null)
+		"entry": e, "has_pic": false, "glyph": null, "busy": false, "since": 0.0, "failed": false}
+	return c
+
+
+# Quick switches need no readback. Only cards that reach the visible stack
+# need images, and all Oazy windows share one readback per layout pass.
+func _load_preview(c: Dictionary) -> void:
+	var e: Dictionary = c.entry
+	c.erase("entry")
+	var cached: Texture2D
+	if e.has("shell") and is_instance_valid(e.shell):
+		var win: ShellWindow = e.shell
+		if not win.minimized and win.is_visible_in_tree() and DisplayServer.get_name() != "headless" and _frame == null:
+			_frame = win.get_viewport().get_texture().get_image()
+		cached = win.snapshot(_frame)
+	elif e.has("assistant"):
+		cached = main.assistant.snapshot()
+	elif e.has("hwnd") and _still_open(e):
+		cached = Host.picture_of(c.hwnd)
 	if cached:
 		_set_pic(c, cached)
 	else:
 		_make_glyph(c, e)
-	return c
 
 
 ## Windows without a picture (yet): the app's icon, large, on the card's own
@@ -406,7 +431,7 @@ func _make_glyph(c: Dictionary, e: Dictionary) -> void:
 	vp.size = Vector2i((units * maxf(Shell.scale, 1.0)).round())
 	vp.size_2d_override = Vector2i(units)
 	vp.size_2d_override_stretch = true
-	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	(c["node"] as Node).add_child(vp)
 	var center := CenterContainer.new()
 	center.size = units
@@ -593,7 +618,9 @@ func _layout(delta: float) -> void:
 		if absf(float(c["slot"]) - goal) > 0.004 or bool(c["exit"]):
 			settled = false
 		_place(c)
-	_sort()
+	_frame = null
+	if not settled or _order.is_empty():
+		_sort()
 	if _closing and _fade < 0.02:
 		_finish_close()
 
@@ -631,6 +658,8 @@ func _place(c: Dictionary) -> void:
 	node.visible = al > 0.01
 	if not node.visible:
 		return
+	if c.has("entry"):
+		_load_preview(c)
 	node.modulate.a = al
 	var sz: Vector2 = c["size"]
 	var h := _homography(slot, sz)

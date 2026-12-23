@@ -40,6 +40,7 @@ function Q($s) { return '"' + $s + '"' }
 
 # --- Elevation -------------------------------------------------------------------
 
+if ($Mode -eq "weekly" -and ($Elevate -or $Scope -ne "user")) { exit 1 }
 if ($Elevate) {
 	$a = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", (Q $PSCommandPath), "-Mode", $Mode, "-Scope", $Scope, "-Catalog", (Q $Catalog), "-Out", (Q $Out))
 	if ($Plan -ne "") { $a += @("-Plan", (Q $Plan)) }
@@ -271,7 +272,11 @@ function Junk-Roots($item) {
 		$x = [Environment]::ExpandEnvironmentVariables($p)
 		foreach ($d in (Get-Item -Path $x -Force -ErrorAction SilentlyContinue)) {
 			if (-not ($d -is [IO.DirectoryInfo])) { continue }
-			if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+			$redirected = $false
+			for ($dir = $d; $null -ne $dir; $dir = $dir.Parent) {
+				if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { $redirected = $true; break }
+			}
+			if ($redirected) { continue }
 			$f = $d.FullName.TrimEnd("\")
 			# Never a drive root, Windows itself or a whole profile.
 			if ($f.Length -lt 8 -or $f -ieq $env:SystemRoot -or $f -ieq $env:USERPROFILE -or $f -ieq $env:LOCALAPPDATA) { continue }
@@ -445,9 +450,10 @@ function Undo-Ops($ops) {
 function Apply-App($cat, [string]$pkgName) {
 	$e = New-Entry "app" $pkgName $pkgName
 	try {
+		if ([Management.Automation.WildcardPattern]::ContainsWildcardCharacters($pkgName)) { throw "Expected an exact package name" }
 		$entry = Catalog-App $cat $pkgName
 		if ($null -eq $entry) { throw "Refused: not on Oazy's safe list" }
-		$pk = @(Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue | Where-Object { -not $_.IsFramework -and -not $_.NonRemovable })
+		$pk = @(Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $pkgName -and -not $_.IsFramework -and -not $_.NonRemovable -and ("" + $_.SignatureKind) -ne "System" })
 		if ($pk.Count -eq 0) { $e.ok = $true; $e.msg = "Already gone"; return $e }
 		$name = $entry.name
 		if ([string]::IsNullOrEmpty($name)) { $name = Pretty-Package $pkgName }
@@ -618,11 +624,40 @@ function Do-Undo {
 	return @{ ok = $true; scope = "" + $l.scope; entries = $results }
 }
 
+# Maintenance never reads a plan, elevates, recurses or empties the Recycle Bin.
+function Clear-OldTemp([IO.DirectoryInfo]$root, [datetime]$cutoff) {
+	$result = @{ ok = $true; count = 0; freed = [long]0; skipped = 0 }
+	if (-not $root.Exists) { return $result }
+	for ($dir = $root; $null -ne $dir; $dir = $dir.Parent) {
+		if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Skipped a redirected temporary folder" }
+	}
+	$exclude = [IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::ReadOnly -bor [IO.FileAttributes]::System -bor [IO.FileAttributes]::Hidden
+	foreach ($file in $root.EnumerateFiles()) {
+		if ($file.Extension -notin @(".tmp", ".temp")) { continue }
+		try {
+			$file.Refresh()
+			if (-not $file.Exists -or ($file.Attributes -band $exclude)) { continue }
+			if ($file.LastWriteTimeUtc -ge $cutoff -or $file.CreationTimeUtc -ge $cutoff) { continue }
+			$length = $file.Length
+			$file.Delete()
+			$result.freed += $length
+			$result.count++
+		} catch { $result.skipped++ }
+	}
+	return $result
+}
+
+
 # --- Main -------------------------------------------------------------------------
 
 try {
 	$cat = Get-Content -LiteralPath $Catalog -Raw -Encoding UTF8 | ConvertFrom-Json
 	switch ($Mode) {
+		"weekly" {
+			$local = [Environment]::GetFolderPath("LocalApplicationData")
+			if (-not $local) { throw "Local application data unavailable" }
+			Save-Json (Clear-OldTemp ([IO.DirectoryInfo](Join-Path $local "Temp")) ([datetime]::UtcNow.AddDays(-7)))
+		}
 		"scan" { Save-Json (Do-Scan $cat) }
 		"apply" { Save-Json (Do-Apply $cat) }
 		"undo" { Save-Json (Do-Undo) }

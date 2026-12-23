@@ -49,6 +49,8 @@ var _probe_frames := 0
 var _probed := false
 ## Any of Oazy's windows got a mouse event since the last frame.
 var _heard := false
+var _last_input := 0
+var _idle := false
 var _guard_pos := Vector2i.ZERO
 ## When the pointer started moving without any of Oazy's windows hearing it.
 var _unheard_at := 0
@@ -134,6 +136,8 @@ func _update_fps(focused: bool) -> void:
 	elif Shell.native and Host.fullscreen_app:
 		# A game or video has the screen: nothing of Oazy's is visible.
 		Engine.max_fps = 5
+	elif _idle:
+		Engine.max_fps = 8 if game_running and not focused else (15 if eco else 30)
 	elif Shell.native and not focused:
 		# Another app is in front. Whatever of Oazy's the pointer is on (the
 		# taskbar, the desktop, a menu) still runs at the screen's full rate;
@@ -161,6 +165,12 @@ func _smooth(n: Variant) -> void:
 func _process(_delta: float) -> void:
 	_guard_hover()
 	_probe_refresh()
+	# A stationary pointer can otherwise keep the entire desktop at the
+	# monitor refresh rate indefinitely, even over a background window.
+	var idle := Time.get_ticks_msec() - _last_input >= 10000 and not Music.on and not switcher_open
+	if idle != _idle:
+		_idle = idle
+		refresh_fps()
 
 
 # --- Hover that lets go. -----------------------------------------------------
@@ -179,6 +189,10 @@ func _listen(w: Window) -> void:
 
 
 func _on_window_input(ev: InputEvent) -> void:
+	_last_input = Time.get_ticks_msec()
+	if _idle:
+		_idle = false
+		refresh_fps()
 	if ev is InputEventMouse:
 		_heard = true
 
