@@ -7,7 +7,6 @@
 //   g++ -O3 -march=native -fopenmp field.cpp -o field
 //   for i in 0 1 2; do ./field $i 1280 /tmp/sky$i.raw; done
 //   python3 pack.py clouds ../../assets/horizon /tmp/sky{0,1,2}.raw
-//   python3 pack.py cirrus ../../assets/horizon
 // Output: width, height, bottom and top slopes, then noon, low sun,
 // skylight and coverage. pack.py prints the cropped slopes for SkyClouds.
 #include <algorithm>
@@ -56,8 +55,8 @@ int main(int argc, char** argv) {
 	struct Range { int seed; float nearZ, farZ, floor, ceiling, step; };
 	const Range layers[] = {
 		{208, 27, 105, .70f, 6.4f, .22f},
-		{379, 12, 32, 1.0f, 6.4f, .067f},
-		{731, 6.2f, 14.5f, 1.36f, 6.4f, .048f}
+		{379, 15, 35, 1.0f, 6.4f, .067f},
+		{731, 10.8f, 19.1f, 1.36f, 6.9f, .048f}
 	};
 	const Range layer = layers[band];
 	SEED = layer.seed;
@@ -130,24 +129,24 @@ int main(int argc, char** argv) {
 	// Horizontal positions and widths are fractions of a full panorama.
 	// Keep the centres of growth independent across the three depths.
 	if (band == 2) {
-		front(-.259f, .225f, 9.1f, 2.1f, 3.26f, .04f, .27f);
-		front(-.131f, .093f, 10.6f, 2.16f, .74f, .60f, .54f);
-		front( .041f, .082f, 8.7f, 3.41f, .43f, .86f, .87f);
-		front( .296f, .155f, 8.2f, 3.66f, 1.58f, .52f, -.33f);
-		front( .426f, .141f, 11.8f, 1.88f, 1.63f, .19f, -.31f);
-		front(-.473f, .073f, 11.1f, 2.37f, .54f, .67f, .28f);
+		front(-.223f, .144f, 13.7f, 2.25f, 2.77f, .10f, .27f);
+		front(-.115f, .058f, 15.2f, 2.34f, .74f, .60f, .54f);
+		front( .034f, .052f, 13.3f, 3.41f, .43f, .86f, .87f);
+		front( .288f, .100f, 12.8f, 3.66f, 1.58f, .52f, -.33f);
+		front( .426f, .090f, 16.4f, 1.88f, 1.63f, .19f, -.31f);
+		front(-.473f, .047f, 15.7f, 2.37f, .54f, .67f, .28f);
 	} else if (band == 1) {
-		front(-.415f, .178f, 16.9f, 2.58f, 1.33f, .58f, .40f);
-		front(-.218f, .202f, 24.6f, 1.89f, 1.55f, .34f, .33f);
-		front(-.085f, .059f, 18.3f, 2.07f, .76f, .58f, .62f);
-		front( .072f, .182f, 25.9f, 2.22f, 1.04f, .59f, .16f);
-		front( .175f, .220f, 15.9f, 1.89f, 2.18f, .18f, -.41f);
-		front( .257f, .097f, 21.1f, 2.36f, 1.35f, .48f, .25f);
-		front( .392f, .088f, 18.5f, 2.43f, 1.22f, .28f, .37f);
-		front( .498f, .145f, 24.8f, 1.74f, 2.76f, .22f, .24f);
+		front(-.415f, .152f, 19.9f, 2.58f, 1.33f, .58f, .40f);
+		front(-.218f, .172f, 27.6f, 1.89f, 1.55f, .34f, .33f);
+		front(-.085f, .050f, 21.3f, 2.07f, .76f, .58f, .62f);
+		front( .041f, .156f, 28.9f, 2.22f, 1.04f, .59f, .16f);
+		front( .170f, .188f, 18.9f, 1.89f, 2.18f, .18f, -.41f);
+		front( .275f, .083f, 24.1f, 2.36f, 1.35f, .48f, .25f);
+		front( .392f, .075f, 21.5f, 2.43f, 1.22f, .28f, .37f);
+		front( .498f, .124f, 27.8f, 1.74f, 2.76f, .22f, .24f);
 		// A shallow deck of older cells underneath the active updrafts.
-		front( .187f, .242f, 18.1f, 1.99f, .78f, .48f, .67f);
-		front( .114f, .112f, 16.3f, 1.84f, .58f, .65f, .55f);
+		front( .187f, .207f, 21.1f, 1.99f, .78f, .48f, .67f);
+		front( .114f, .096f, 19.3f, 1.84f, .58f, .65f, .55f);
 	} else {
 		for (int i = 0; i < 36; ++i) {
 			float x = U(-.5f, .5f), z = U(34, 94);

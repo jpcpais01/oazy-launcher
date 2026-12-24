@@ -2,7 +2,7 @@ extends Node
 ## Horizon and Ocean, drawn offscreen so the wallpaper itself, and
 ## every glass panel that mirrors it, only read one finished picture.
 ##
-## Cirrus and three depths of cumulus drift across a shared sky. Each
+## Three depths of cumulus drift across a shared sky. Each
 ## cumulus light map stores noon sunlight, low sunlight and ambient light
 ## separately so the shader can change the lighting throughout the day.
 ## A second camera beneath the water draws the island's reflection.
@@ -48,8 +48,8 @@ const ISLAND := AABB(Vector3(-200, -20, -110), Vector3(400, 60, 90))
 ## tools/horizon/pack.py). Centre all panoramas on the opening view.
 const CLOUDS := [
 	[26.6, 0.0075, 0.0747],
-	[9.8, 0.0610, 0.2822],
-	[4.74, 0.1470, 0.5950],
+	[11.46, 0.0545, 0.2339],
+	[7.2, 0.1034, 0.4415],
 ]
 ## A band's width in screen heights, and the breeze in km a second (brisk,
 ## so the sky is seen to move).
@@ -184,10 +184,7 @@ func _build() -> void:
 	_sky_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_sky_vp)
 	_air = ColorRect.new()
-	var sky := _material("horizon_sky")
-	sky.set_shader_parameter("cirrus", load(DIR + "cirrus.png"))
-	sky.set_shader_parameter("span", SPAN)
-	_air.material = sky
+	_air.material = _material("horizon_sky")
 	_sky_vp.add_child(_air)
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
@@ -387,8 +384,6 @@ func _set_blades(grass: MultiMeshInstance3D, count: int) -> void:
 
 
 func _drift_clouds() -> void:
-	# A faster wind aloft, seen at a shallower angle than the nearest clouds.
-	_air.material.set_shader_parameter("phase", fposmod(0.5 - _drift * 0.00029, 1.0))
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
 		# Nearer bands pass faster.
