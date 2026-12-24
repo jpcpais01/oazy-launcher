@@ -1,0 +1,20 @@
+02:36:31.321 runtime 158.0.4370.61, Windows build 26100
+02:36:31.322 profile pwsh: "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo
+02:36:31.322 profile powershell: C:\Windows\system32\WindowsPowerShell\v1.0\powershell.exe -NoLogo
+02:36:31.322 profile cmd: C:\Windows\system32\cmd.exe
+02:36:31.322 profile gitbash: "C:\Program Files\Git\bin\bash.exe" --login -i
+02:36:44.780 page ready, covers client area=True
+02:36:48.791 typing into pane 1
+02:36:52.598 echo True, unicode True
+02:36:52.651 saved terminal-powershell.png
+02:36:52.656 terminal-powershell.png top-edge difference 3
+02:36:54.165 saved terminal-max.png
+02:36:54.168 terminal-max.png top-edge difference 3
+02:36:54.634 saved terminal-restored.png
+02:36:54.636 terminal-restored.png top-edge difference 3
+02:36:54.636 maximized after minimize=True restored with full view=True
+02:36:57.679 saved terminal-split.png
+02:36:58.916 saved terminal-menu.png
+02:37:00.169 saved terminal-find.png
+02:37:00.169 page=True echo=True unicode=True -> PASS
+02:37:00.376 message loop ended, exiting with 0
