@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <random>
 #include <vector>
 using namespace std;
 
@@ -54,9 +53,9 @@ int main(int argc, char** argv) {
 	const float K = .85f, SPAN = 3.2f;
 	struct Range { int seed; float nearZ, farZ, floor, ceiling, step; };
 	const Range layers[] = {
-		{208, 27, 105, .70f, 6.4f, .22f},
-		{379, 15, 35, 1.0f, 6.4f, .067f},
-		{731, 10.8f, 19.1f, 1.36f, 6.9f, .048f}
+		{208, 27, 105, .40f, 4.2f, .22f},
+		{379, 15, 35, .80f, 4.2f, .067f},
+		{731, 10.8f, 19.1f, 1.23f, 5.25f, .048f}
 	};
 	const Range layer = layers[band];
 	SEED = layer.seed;
@@ -71,151 +70,94 @@ int main(int argc, char** argv) {
 	fprintf(stderr, "%d x %d x %d, period %.1f\n", W, NY, NZ, period);
 	// Noise frequencies snapped so each repeats across the band.
 	auto P = [&](float f) { return max(int(period * f + .5f), 1); };
-	const int p1 = P(.56f), p2 = P(1.5f), p3 = P(4.2f), p4 = P(9.5f), p5 = P(21), p6 = P(46);
-	const float f1 = p1 / period, f2 = p2 / period, f3 = p3 / period, f4 = p4 / period, f5 = p5 / period, f6 = p6 / period;
-	const bool fine = f6 * vox < .4f, mid = f5 * vox < .4f;
-	// A weather front contains multiple updrafts sharing a condensation
-	// level. Their sizes, depths, tilt, degree of decay and relative ages
-	// determine where they merge into banks and where gaps open up.
-	struct S { float x, y, z, r, soft, base; };
-	vector<S> all;
-	mt19937 rng(SEED * 7919 + 13);
-	auto U = [&](float a, float b) { return a + (b - a) * float(rng() >> 8) / 16777216.f; };
-	auto front = [&](float centre, float width, float z, float bottom, float height, float decay, float shear) {
-		const float x0 = (centre + .5f) * period;
-		const float radius = width * period * .5f;
-		float tilt = U(-.32f, .32f), slope = U(-.06f, .06f);
-		vector<S> level;
-		int towers = max(3, int(4 + 8 * radius / height));
-		float peak = U(-.6f, .6f);
-		for (int i = 0; i < towers; ++i) {
-			float u = i ? U(-1, 1) : peak;
-			float e = (1 - .63f * u*u) * U(.27f, .92f);
-			if (!i) e = 1;
-			float alt = bottom - base + slope * u * radius + U(-.08f, .1f);
-			float depth = z + u * radius * tilt + U(-.32f, .32f)*height;
-			float x = x0 + u*radius;
-			float h = height * e;
-			float max_radius = radius * U(.14f, .38f);
-			float r = min(h * U(.29f, .58f), max_radius);
-			float soft = clamp(decay + U(-.1f, .2f) + (1-e)*.18f, 0.f, 1.f);
-			float y = r * .26f;
-			for (int j = 0; j < 12; ++j) {
-				float rr = r * U(.78f, 1.14f);
-				level.push_back({x + y * shear, alt + y, depth, rr, soft, alt});
-				if (y + rr >= h) break;
-				y += .77f * rr;
-				x += U(-.45f, .45f)*rr;
-				depth += U(-.49f, .49f)*rr;
-				r *= U(.86f, 1.06f);
-			}
-		}
-		// Rising bubbles cascade down in scale. Older ones diffuse and
-		// fray, while young, low-decay towers keep their illuminated rims.
-		for (int lv = 0; lv <= 2; lv++) {
-			all.insert(all.end(), level.begin(), level.end());
-			if (lv == 2) break;
-			vector<S> next;
-			for (auto& q : level) for (int k = 0; k < (lv ? 6 : 10); k++) {
-				float cy = U(-.36f, 1), a = U(0, 6.2832f), sy = sqrtf(1-cy*cy);
-				float r = q.r * U(.19f, .56f);
-				if (r < .019f) continue;
-				float d = q.r * U(.71f, 1.01f);
-				next.push_back({q.x + cosf(a)*sy*d, q.y + cy*d, q.z + sinf(a)*sy*d, r, q.soft, q.base});
-			}
-			level.swap(next);
+	// Marine boundary layer. Moist patches drift at different depths.
+	// Each patch sets only the available moisture and convection strength.
+	// A continuous turbulent field shapes the actual cloud surfaces.
+	struct Bank {
+		float centre, width;     // fraction of the repeating panorama, half width
+		float depth, reach;      // km
+		float base, lift, humidity;
+	};
+	const vector<Bank> weather[] = {
+		{
+			{-.42f, .20f, 51, 15, 1.15f, 1.5f, .78f},
+			{-.17f, .13f, 39, 9, 1.6f, 1.7f, .72f},
+			{-.06f, .25f, 78, 20, 1.0f, 1.3f, .85f},
+			{ .12f, .14f, 48, 13, 1.4f, 2.1f, 1.0f},
+			{ .32f, .22f, 67, 25, 1.2f, 1.7f, .79f},
+			{ .42f, .10f, 38, 9, 1.5f, 1.5f, .88f}
+		}, {
+			{-.36f, .17f, 25, 6, 1.7f, 1.2f, .90f},
+			{-.15f, .12f, 21, 5, 1.8f, 1.6f, .78f},
+			{ .00f, .09f, 28, 4, 1.6f, .8f, .65f},
+			{ .132f, .141f, 22, 6, 1.4f, 2.1f, 1.02f},
+			{ .34f, .10f, 27, 6, 1.5f, .9f, .76f},
+			{ .47f, .09f, 20, 4, 1.9f, 1.8f, .88f}
+		}, {
+			{-.254f, .162f, 14.3f, 3.2f, 2.1f, 2.1f, 1.12f},
+			{-.094f, .068f, 15.8f, 2.6f, 1.9f, .9f, .78f},
+			{ .206f, .092f, 14.2f, 2.7f, 2.3f, 1.4f, .74f},
+			{ .349f, .131f, 14.0f, 3.0f, 2.1f, 2.1f, 1.03f},
+			{ .487f, .086f, 15.4f, 2.9f, 2.45f, 1.3f, .88f}
 		}
 	};
-	// Horizontal positions and widths are fractions of a full panorama.
-	// Keep the centres of growth independent across the three depths.
-	if (band == 2) {
-		front(-.223f, .144f, 13.7f, 2.25f, 2.77f, .10f, .27f);
-		front(-.115f, .058f, 15.2f, 2.34f, .74f, .60f, .54f);
-		front( .034f, .052f, 13.3f, 3.41f, .43f, .86f, .87f);
-		front( .288f, .100f, 12.8f, 3.66f, 1.58f, .52f, -.33f);
-		front( .426f, .090f, 16.4f, 1.88f, 1.63f, .19f, -.31f);
-		front(-.473f, .047f, 15.7f, 2.37f, .54f, .67f, .28f);
-	} else if (band == 1) {
-		front(-.415f, .152f, 19.9f, 2.58f, 1.33f, .58f, .40f);
-		front(-.218f, .172f, 27.6f, 1.89f, 1.55f, .34f, .33f);
-		front(-.085f, .050f, 21.3f, 2.07f, .76f, .58f, .62f);
-		front( .041f, .156f, 28.9f, 2.22f, 1.04f, .59f, .16f);
-		front( .170f, .188f, 18.9f, 1.89f, 2.18f, .18f, -.41f);
-		front( .275f, .083f, 24.1f, 2.36f, 1.35f, .48f, .25f);
-		front( .392f, .075f, 21.5f, 2.43f, 1.22f, .28f, .37f);
-		front( .498f, .124f, 27.8f, 1.74f, 2.76f, .22f, .24f);
-		// A shallow deck of older cells underneath the active updrafts.
-		front( .187f, .207f, 21.1f, 1.99f, .78f, .48f, .67f);
-		front( .114f, .096f, 19.3f, 1.84f, .58f, .65f, .55f);
-	} else {
-		for (int i = 0; i < 36; ++i) {
-			float x = U(-.5f, .5f), z = U(34, 94);
-			float h = U(.45f, 1.20f) + (i % 9 == 0 ? .91f : 0.f);
-			// Draw separately so the sequence is independent of argument evaluation order.
-			float shear = U(-.45f, .58f), decay = U(.17f, .68f);
-			float bottom = U(1.05f, 2.15f), width = U(.028f, .105f);
-			front(x, width, z, bottom, h, decay, shear);
-		}
-	}
-	for (size_t i = 0, n = all.size(); i < n; ++i) {
-		S q = all[i];
-		q.x -= floorf(q.x / period) * period;
-		all[i] = q;
-		for (float offset : {-period, period}) {
-			S copy = q;
-			copy.x += offset;
-			if (copy.x + q.r > -.4f && copy.x - q.r < period + .4f) all.push_back(copy);
-		}
-	}
 	vector<uint8_t> den(size_t(W) * NY * NZ, 0);
 	auto id = [&](int x, int y, int z) { return (size_t(z) * NY + y) * W + x; };
-	// Block by block, so each voxel only asks the swells near it.
-	const int B = max(int(.09f / vox), 4), BZ = max(int(.09f / vz), 2);
-	#pragma omp parallel for collapse(2) schedule(dynamic, 2)
-	for (int bz = 0; bz < NZ; bz += BZ) for (int bx = 0; bx < W; bx += B) {
-		vector<S> col;
-		float mx = (bx + B * .5f) * vox, mz = z0 + (bz + BZ * .5f) * vz, hd = hypotf(B * vox, BZ * vz) * .5f;
-		for (auto& q : all) { float dx = q.x - mx, dz = q.z - mz, l = q.r + .35f + hd; if (dx * dx + dz * dz < l * l) col.push_back(q); }
-		if (col.empty()) continue;
-		for (int by = 0; by < NY; by += B) {
-			float my = (by + B * .5f) * vox, rad = hypotf(hd, B * vox * .5f), top = -9;
-			for (auto& q : col) top = max(top, q.r - sqrtf((q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) + (q.z - mz) * (q.z - mz)));
-			if (top + rad < -.35f) continue;
-			vector<S> row;
-			for (auto& q : col) if (q.r - sqrtf((q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) + (q.z - mz) * (q.z - mz)) > max(top - 2 * rad - .28f, -.35f - rad)) row.push_back(q);
-			for (int k = bz; k < min(bz + BZ, NZ); k++) for (int j = by; j < min(by + B, NY); j++) for (int i = bx; i < min(bx + B, W); i++) {
-				float x = (i + .5f) * vox, y = (j + .5f) * vox, z = z0 + (k + .5f) * vz;
-				float n1 = grad(x * f2, y * f2, z * f2, p2), n2 = grad(x * f2, y * f2 + 9, z * f2 + 4, p2);
-				float roll = grad(x*f1, y*f1, z*f1, p1), curl = grad(x*f1, y*f1+4, z*f1+1, p1);
-				float wx = x + .22f * roll + .115f * n1;
-				float wy = y + .19f * curl + .084f * n2;
-				float wz = z + .11f * roll + .14f * n2;
-				float f = -.23f, soft = .3f, under = 0;
-				for (auto& q : row) { float dx = wx - q.x, dy = wy - q.y, dz = wz - q.z, dd = dx * dx + dy * dy + dz * dz, l = q.r - f; if (l > 0 && dd < l * l) { f = q.r - sqrtf(dd); soft = q.soft; under = q.base; } }
-				if (f < -.2f) continue;
-				float up = ss(.02f, .52f, y - under) * (1 - soft);
-				float n3 = grad(x * f3, y * f3 * 1.7f, z * f3, p3), n4 = grad(x * f4, y * f4 * 1.5f, z * f4, p4);
-				if (f < .24f) {
-					float e = (cell(wx * f3, wy * f3, wz * f3, p3) - .6f) * .075f + (cell(wx * f4, wy * f4, wz * f4, p4) - .6f) * .045f;
-					float w = n3 * .10f + n4 * .075f;
-					if (mid) { e += (cell(wx * f5, wy * f5, wz * f5, p5) - .6f) * .024f; w += grad(x * f5, y * f5 * 1.3f, z * f5, p5) * .05f; }
-					if (fine) { e += (cell(wx * f6, wy * f6, wz * f6, p6) - .6f) * .012f; w += grad(x * f6, y * f6 * 1.2f, z * f6, p6) * .028f; }
-					// Crisp billowing crowns above, torn and misty below.
-					f += e * (.34f + 1.18f * up) + w * (1.31f - .79f * up) + n1*.071f;
-				}
-				// Flat underneath, though never ruled with a line.
-				f = min(f, (y - under - .035f + curl * .15f + n1 * .15f + n3 * .085f + n4 * .04f) * .7f);
-				if (f <= 0) continue;
-				float t = f / (.068f + .175f * (1 - up) + soft * .18f);
-				float a = .07f * ss(0, .25f, t) + .93f * ss(.05f, 1.f, t) * (1 - .78f * soft);
-				den[id(i, j, k)] = uint8_t(min(a, 1.f) * 255 + .5f);
+	const int broad = P(.23f), roll = P(.65f), tuft = P(1.7f);
+	const int fine = P(4.5f), detail = P(11), shred = P(26);
+	#pragma omp parallel for schedule(dynamic)
+	for (int k = 0; k < NZ; ++k) {
+		float z = z0 + (k + .5f) * vz;
+		for (int i = 0; i < W; ++i) {
+			float u = (i + .5f) / W;
+			float moisture = 0, bottom = 0, lift = 0;
+			for (auto b : weather[band]) {
+				float dx = remainderf(u - .5f - b.centre, 1.f) / b.width;
+				float dz = (z - b.depth) / b.reach;
+				float w = b.humidity * ss(1.f, .025f, dx * dx + dz * dz);
+				moisture += w;
+				bottom += w * b.base;
+				lift += w * b.lift;
+			}
+			if (moisture < .06f) continue;
+			bottom /= moisture;
+			lift /= moisture;
+			// A shared condensation level, buckled by the prevailing wind.
+			float swell = grad(u * broad, 5.2f, z * .28f, broad);
+			bottom += .45f * swell + .11f * grad(u * roll, 3.4f, z, roll);
+			float supply = .56f * moisture + .8f * grad(u * broad, 7.6f, z * .34f, broad);
+			int start = max(0, int((bottom - base - .32f) / vox));
+			int end = min(NY, int((bottom - base + lift + .28f) / vox));
+			for (int j = start; j < end; ++j) {
+				float y = base + (j + .5f) * vox;
+				float h = (y - bottom) / lift;
+				float x = u - .27f * (y - bottom) / period;
+				float a = grad(x * roll, y * .61f, z * .73f, roll);
+				float b = grad(x * tuft, y * 1.94f, z * 1.8f, tuft);
+				float v = y + .33f * a + .09f * b;
+				float p = x + (.44f * b + .58f * a) / period;
+				float q = z + .37f * a;
+				float cap = cell(p * tuft, v * 1.7f, q * 1.7f, tuft) - .65f;
+				float f = supply - (band == 0 ? .66f : .52f) + .93f * a + .42f * b + .48f * cap;
+				f -= .52f * h + .33f * h * h;
+				if (f < -.33f) continue;
+				// Shear opens translucent gaps below turbulent sunlit crowns.
+				float c = grad(p * fine, v * 6.7f, q * 4.5f, fine);
+				float d = grad(x * detail, y * 16.f, z * 11.f, detail);
+				float erosion = .29f * c + .165f * d;
+				if (vox * 26.f < .5f) erosion += .09f * grad(x * shred, v * 34.f, z * 26.f, shred);
+				f += erosion + .16f * (cell(p * fine, v * 4.5f, q * 4.5f, fine) - .65f);
+				float floor_dist = y - bottom + .19f * a + .10f * b + .32f * erosion;
+				float density = ss(0, .34f, f) * ss(-.095f, .17f, floor_dist);
+				density *= ss(1.06f, .73f, h) * ss(.06f, .56f, moisture);
+				den[id(i, j, k)] = uint8_t(255 * density + .5f);
 			}
 		}
 	}
 	fprintf(stderr, "grown\n");
 	// Optical depth toward each sun and straight up, slice below slice.
-	const float SIG = 23;                        // per km at full density
-	const float sun[2][3] = {{.64f, .70f, -.28f}, {.93f, .22f, .30f}};
+	const float SIG = 15;                        // per km at full density
+	const float sun[2][3] = {{.64f, .75f, -.06f}, {.93f, .22f, .30f}};
 	vector<float> tau[3];
 	for (int L = 0; L < 3; L++) {
 		auto& T = tau[L]; T.assign(den.size(), 0);

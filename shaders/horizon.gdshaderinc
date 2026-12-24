@@ -3,6 +3,7 @@
 // Colours are linear light until hz_tone and hz_srgb; ALBEDO wants the latter
 // (the Compatibility renderer takes it as sRGB, even unshaded).
 
+uniform bool hz_clear = false;
 uniform vec3 hz_zenith;
 uniform vec3 hz_mid;
 uniform vec3 hz_low;            // the sky right at the horizon
@@ -50,15 +51,28 @@ vec3 hz_linear(vec3 c) {
 	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
 }
 
-// Clear air at a screen point: deep overhead, pale at the horizon, warm
-// around a low sun.
+// Approximate the sky dome from the camera ray. Aerosols concentrate
+// near the horizon and scatter more strongly toward the light source.
 vec3 hz_air(vec2 uv) {
-	float e = clamp((HZ_EYE - uv.y) / HZ_EYE, 0.0, 1.0);
-	vec3 col = mix(hz_low, hz_mid, 1.0 - exp(-e * 4.2));
-	col = mix(col, hz_zenith, smoothstep(0.08, 1.05, e));
-	float d = length((uv - hz_sun_uv) * vec2(hz_aspect, 1.0));
-	// By day the glow is the pale air itself; a warm one would go mauve on blue.
-	col += mix(hz_sun, hz_low * 1.3, hz_mood.x) * (exp(-d * 2.6) * mix(0.05, 0.16, hz_mood.y) + exp(-d * 9.0) * mix(0.05, 0.3, hz_mood.y)) * (1.0 - 0.75 * hz_mood.z) * hz_orb;
+	vec2 slope = vec2(hz_aspect, -1.0) * HZ_K;
+	vec2 centre = vec2(0.5, HZ_EYE);
+	vec3 ray = normalize(vec3((uv - centre) * slope, 1.0));
+	vec3 sun = normalize(vec3((hz_sun_uv - centre) * slope, 1.0));
+	float elevation = max(0.0, ray.y);
+	float mu = clamp(dot(ray, sun), 0.0, 1.0);
+	float low = hz_mood.y;
+	float day = hz_mood.x;
+	float night = hz_mood.z;
+	float haze = exp(-elevation * mix(11.0, 7.5, low));
+	vec3 dome = mix(hz_mid, hz_zenith, 1.0 - exp(-elevation * 4.65));
+	dome *= 1.0 + day * (0.32 * mu * mu - 0.12);
+	// The ochre belt of low sunlight narrows toward the opposite horizon.
+	vec3 horizon = mix(hz_low, hz_mid, low * (1.0 - mu) * 0.66);
+	vec3 col = mix(dome, horizon, haze);
+	float angle = 2.0 * (1.0 - mu);
+	float halo = 1.0 / (1.0 + 17.0 * angle);
+	vec3 light = mix(hz_sun, hz_low, day);
+	col += light * hz_orb * (halo * (0.12 + 0.18 * low) + 0.43 / (1.0 + 380.0 * angle)) * (1.0 - 0.91 * night);
 	return col;
 }
 
@@ -96,6 +110,7 @@ float hz_gust(vec2 p) {
 
 // Soft shadows of clouds passing over the hill, 1 in full sun.
 float hz_cloud_shade(vec2 p) {
+	if (hz_clear) return 1.0;
 	float c = textureLod(hz_noise, vec2(p.x / 210.0 - hz_scroll(9.0), p.y / 230.0 + 0.37), 0.0).r;
 	return 1.0 - 0.55 * smoothstep(0.52, 0.72, c) * (1.0 - hz_mood.z);
 }

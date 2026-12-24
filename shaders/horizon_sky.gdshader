@@ -31,7 +31,7 @@ void fragment() {
 			col += tint * smoothstep(0.16, 0.0, d) * b * tw * night * smoothstep(0.03, 0.3, e);
 		}
 		vec2 m = (uv - hz_sun_uv) * vec2(hz_aspect, 1.0);
-		float r = 0.024;
+		float r = 0.013;
 		float md = length(m);
 		float seas = texture(hz_noise, m * 7.0 + 0.4).r * 0.6 + texture(hz_noise, m * 13.0).g * 0.4;
 		vec3 mc = vec3(0.86, 0.9, 1.0) * mix(0.5, 1.0, smoothstep(0.3, 0.62, seas));
@@ -42,7 +42,7 @@ void fragment() {
 	float gold = hz_mood.y;
 	if (gold > 0.01) {
 		float sd = length((uv - hz_sun_uv) * vec2(hz_aspect, 1.0));
-		col += hz_sun * (smoothstep(0.021, 0.016, sd) * 1.5 + exp(-sd * 34.0) * 0.6) * gold * hz_orb;
+		col += hz_sun * ((1.0 - smoothstep(0.009, 0.0105, sd)) * 4.0 + exp(-sd * 46.0) * 0.58) * gold * hz_orb;
 	}
 	col = hz_srgb(hz_tone(col));
 	// A hair of dither: long gradients never band.

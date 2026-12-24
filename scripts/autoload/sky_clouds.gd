@@ -2,7 +2,7 @@ extends Node
 ## Horizon and Ocean, drawn offscreen so the wallpaper itself, and
 ## every glass panel that mirrors it, only read one finished picture.
 ##
-## Three depths of cumulus drift across a shared sky. Each
+## Three layers of marine clouds drift across a shared sky. Each
 ## cumulus light map stores noon sunlight, low sunlight and ambient light
 ## separately so the shader can change the lighting throughout the day.
 ## A second camera beneath the water draws the island's reflection.
@@ -45,11 +45,11 @@ const ISLAND := AABB(Vector3(-200, -20, -110), Vector3(400, 60, 90))
 
 ## The clouds: bands of sky, farthest first. How far away each is (km), how
 ## high over the horizon its picture starts and ends (view slopes, printed by
-## tools/horizon/pack.py). Centre all panoramas on the opening view.
+## tools/horizon/pack.py), and the starting point in the panorama.
 const CLOUDS := [
-	[26.6, 0.0075, 0.0747],
-	[11.46, 0.0545, 0.2339],
-	[7.2, 0.1034, 0.4415],
+	[26.6, 0.0035, 0.0829, 0.57],
+	[11.46, 0.0332, 0.1982, 0.56],
+	[7.2, 0.0951, 0.3292, 0.45],
 ]
 ## A band's width in screen heights, and the breeze in km a second (brisk,
 ## so the sky is seen to move).
@@ -58,22 +58,24 @@ const BREEZE := 0.009
 
 ## Each hour's light. Sky colours as seen; sun and sky light are strengths.
 const LIGHTS := {
-	"day": {"zenith": Color("165bb0"), "mid": Color("519cdd"), "low": Color("bcdff2"),
+	"day": {"zenith": Color("124985"), "mid": Color("5197cd"), "low": Color("d4e2eb"),
 		"sun": Vector3(1.42, 1.33, 1.16), "amb": Vector3(0.36, 0.50, 0.70), "mood": Vector3(1, 0, 0),
-		"dir": Vector3(0.42, 0.78, 0.46), "uv": Vector2(0.86, -0.07)},
-	"dawn": {"zenith": Color("4c7dbd"), "mid": Color("b9b4d0"), "low": Color("ffd9b0"),
+		"dir": Vector3(0.42, 0.78, 0.46), "uv": Vector2(0.88, -0.26)},
+	"dawn": {"zenith": Color("215289"), "mid": Color("8c9bbb"), "low": Color("ffd4af"),
 		"sun": Vector3(1.75, 1.12, 0.66), "amb": Vector3(0.36, 0.37, 0.50), "mood": Vector3(0, 1, 0),
 		"dir": Vector3(0.80, 0.34, -0.34), "uv": Vector2(0.87, 0.615)},
-	"dusk": {"zenith": Color("333f80"), "mid": Color("b56f94"), "low": Color("ffb173"),
+	"dusk": {"zenith": Color("243d68"), "mid": Color("936878"), "low": Color("ffb575"),
 		"sun": Vector3(1.80, 0.88, 0.42), "amb": Vector3(0.30, 0.27, 0.44), "mood": Vector3(0, 1, 0),
 		"dir": Vector3(0.80, 0.30, -0.34), "uv": Vector2(0.87, 0.625)},
-	"night": {"zenith": Color("050b20"), "mid": Color("122650"), "low": Color("35568a"),
+	"night": {"zenith": Color("050b20"), "mid": Color("142448"), "low": Color("485778"),
 		"sun": Vector3(0.20, 0.27, 0.42), "amb": Vector3(0.045, 0.075, 0.155), "mood": Vector3(0, 0, 1),
 		"dir": Vector3(0.30, 0.62, -0.5), "uv": Vector2(0.44, 0.17)},
 }
 
 var _sky_vp: SubViewport
 var _air: ColorRect
+var _clear_sky := false
+var _stars := false
 var _clouds: Array[ColorRect] = []
 var _vp: SubViewport
 var _camera: Camera3D
@@ -104,7 +106,7 @@ var _size := Vector2(1920, 1080)
 func _ready() -> void:
 	get_tree().root.size_changed.connect(_resize)
 	Settings.changed.connect(func(key: String, _v: Variant) -> void:
-		if key in ["wallpaper", "wallpaper_light", "effects"]:
+		if key in ["wallpaper", "wallpaper_light", "clear_sky", "effects"]:
 			_refresh()
 	)
 	Music.toggled.connect(func(_on_: bool) -> void: _refresh())
@@ -129,6 +131,11 @@ func _refresh() -> void:
 		_build_island()
 	if _show_ocean and _ocean == null:
 		_build_ocean()
+	_clear_sky = Settings.get_value("clear_sky")
+	if not _clear_sky and _clouds.is_empty():
+		_build_clouds()
+	for layer in _clouds:
+		layer.visible = not _clear_sky
 	_resize()
 	_light()
 
@@ -154,8 +161,11 @@ func _process(delta: float) -> void:
 		_light()
 	for m in _mats:
 		m.set_shader_parameter("hz_t", _clock)
-	_drift_clouds()
-	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if not _clear_sky:
+		_drift_clouds()
+	# Clear daylight only needs a new frame when the light or viewport changes.
+	if not _clear_sky or _stars:
+		_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var update_preview := _preview_time >= 1.0 / PREVIEW_HZ - 0.002
 	if update_preview:
 		_preview_time = 0.0
@@ -178,14 +188,7 @@ func _material(path: String) -> ShaderMaterial:
 	return m
 
 
-func _build() -> void:
-	_sky_vp = SubViewport.new()
-	_sky_vp.disable_3d = true
-	_sky_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	add_child(_sky_vp)
-	_air = ColorRect.new()
-	_air.material = _material("horizon_sky")
-	_sky_vp.add_child(_air)
+func _build_clouds() -> void:
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
 		var t := ColorRect.new()
@@ -196,6 +199,16 @@ func _build() -> void:
 		t.material = m
 		_sky_vp.add_child(t)
 		_clouds.append(t)
+
+
+func _build() -> void:
+	_sky_vp = SubViewport.new()
+	_sky_vp.disable_3d = true
+	_sky_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_sky_vp)
+	_air = ColorRect.new()
+	_air.material = _material("horizon_sky")
+	_sky_vp.add_child(_air)
 	_vp = SubViewport.new()
 	_vp.world_3d = World3D.new()
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -350,8 +363,9 @@ func _resize() -> void:
 	_size = s if _desktop in [HORIZON, OCEAN] else preview
 	var aspect := s.x / s.y
 	_sky_vp.size = Vector2i(_size)
+	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_air.size = _size
-	for i in CLOUDS.size():
+	for i in _clouds.size():
 		var c: Array = CLOUDS[i]
 		var top := EYE - float(c[2]) / K
 		_clouds[i].position = Vector2(0.0, top * _size.y)
@@ -384,11 +398,11 @@ func _set_blades(grass: MultiMeshInstance3D, count: int) -> void:
 
 
 func _drift_clouds() -> void:
-	for i in CLOUDS.size():
+	for i in _clouds.size():
 		var c: Array = CLOUDS[i]
 		# Nearer bands pass faster.
 		var moved := _drift * BREEZE / (float(c[0]) * K * SPAN)
-		_clouds[i].material.set_shader_parameter("phase", fposmod(0.5 - moved, 1.0))
+		_clouds[i].material.set_shader_parameter("phase", fposmod(float(c[3]) - moved, 1.0))
 
 
 ## The light for this hour. "auto" crosses from one light to the next in the
@@ -417,6 +431,7 @@ func _light(hour := -1.0) -> void:
 	var la: Dictionary = LIGHTS[a]
 	var lb: Dictionary = LIGHTS[b]
 	var p := {
+		"hz_clear": _clear_sky,
 		"hz_sun": (la["sun"] as Vector3).lerp(lb["sun"], k),
 		"hz_amb": (la["amb"] as Vector3).lerp(lb["amb"], k),
 		"hz_mood": (la["mood"] as Vector3).lerp(lb["mood"], k),
@@ -433,6 +448,8 @@ func _light(hour := -1.0) -> void:
 	else:
 		p["hz_sun_uv"] = (la["uv"] as Vector2).lerp(lb["uv"], k)
 		p["hz_orb"] = 1.0
+	_stars = (p["hz_mood"] as Vector3).z > 0.01
+	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	for m in _mats:
 		for key: String in p:
 			m.set_shader_parameter(key, p[key])

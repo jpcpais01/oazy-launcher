@@ -34,6 +34,7 @@ const DEFAULTS := {
 	"accent": "38d6c4",
 	"wallpaper": "oasis",
 	"wallpaper_light": "auto",
+	"clear_sky": false,
 	## The music wallpaper (taskbar toggle), and what it listens to: "chrome"
 	## (Chrome alone, everything while it's closed) or "all".
 	"music_wallpaper": false,

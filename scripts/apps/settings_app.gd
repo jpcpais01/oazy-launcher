@@ -581,6 +581,7 @@ func _build_personalise() -> void:
 	_swatch_row(look)
 	_wallpaper_rows(look)
 	_light_row(look)
+	_toggle_row(look, "Clear sky", "Hide clouds and their shadows in Ocean and Horizon.", "clear_sky", Callable(), "wallpaper background cloudless sky")
 	_toggle_row(look, "Music wallpaper", "Lights the desktop with what's playing: it moves with the beat, and its colours follow the song's mood. Also on the taskbar.", "music_wallpaper", Callable(), "visualiser visualizer audio sound song spectrum beat")
 	_chips_row(look, "Music listens to", "Chrome alone, so YouTube Music works even minimised and nothing else joins in (everything while Chrome is closed), or all sound.",
 		[["chrome", "Chrome"], ["all", "All sound"]], _music_sources,

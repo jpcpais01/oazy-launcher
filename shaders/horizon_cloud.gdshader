@@ -24,13 +24,14 @@ void fragment() {
 	float noon = hz_mood.x;
 	float night = hz_mood.z;
 	float height = HZ_EYE - SCREEN_UV.y;
-	float haze = air + (1.0 - air) * 0.53 * (1.0 - smoothstep(0.0, 0.155, height));
+	float haze = air + (1.0 - air) * 0.76 * (1.0 - smoothstep(0.0, 0.19, height));
 	float sun_dist = length((SCREEN_UV - hz_sun_uv) * vec2(hz_aspect, 1.0));
 	// Forward scattering brightens sun-facing rims and thin edges.
 	float glow = hz_orb / (1.0 + 26.0 * sun_dist * sun_dist);
-	float direct = mix(l.g * mix(0.64, 0.86, night), l.r * 0.79, noon);
+	float direct = mix(l.g * mix(0.64, 0.86, night), l.r * 0.68, noon);
 	vec3 col = hz_sun * (direct + glow * (0.26 * direct + 0.55 * (1.0 - t.a)));
 	col += hz_amb * l.b * mix(0.70, 0.51, noon);
-	col = mix(col, mix(hz_low, hz_mid, smoothstep(0.0, 0.43, height) * 0.60), haze);
+	// Distant banks share the same atmospheric light as the sky behind them.
+	col = mix(col, hz_air(SCREEN_UV), haze);
 	COLOR = vec4(hz_srgb(hz_tone(col)), t.a);
 }

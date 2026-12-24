@@ -755,10 +755,13 @@ func _ui_tests() -> void:
 
 	# Ocean can run on its own without building the island, meadow or mirror.
 	var previous_wall := str(Settings.get_value("wallpaper"))
+	Settings.set_value("clear_sky", true)
 	Settings.set_value("wallpaper", "ocean")
+	check(SkyClouds._clouds.is_empty() and SkyClouds._ocean.material_override.get_shader_parameter("hz_clear") == true, "wallpaper: starting clear skips cloud maps and water shadows")
+	Settings.set_value("clear_sky", false)
 	check(SkyClouds._show_ocean and not SkyClouds._show_island and SkyClouds._mirror_vp == null, "wallpaper: Ocean alone skips the island and mirror")
 	check(main.wallpaper.mat.get_shader_parameter("wall_style") == SkyClouds.OCEAN and SkyClouds._ocean.material_override.get_shader_parameter("ocean") == true, "wallpaper: Ocean selects open water")
-	check(SkyClouds._clouds.size() == 3, "wallpaper: three cumulus layers share the clear sky")
+	check(SkyClouds._clouds.size() == 3, "wallpaper: turning clouds back on builds all three layers")
 	var saved_drift := SkyClouds._drift
 	SkyClouds._drift = 7200.0
 	SkyClouds._drift_clouds()
@@ -829,6 +832,10 @@ func _ui_tests() -> void:
 	var grid := st.find_child("Wallpapers", true, false)
 	check(SkyClouds._show_ocean and SkyClouds._show_island and SkyClouds._lake.mesh == SkyClouds._ocean.mesh, "wallpaper: both previews share the wave grid")
 	check(SkyClouds._vp.size.y <= SkyClouds.PREVIEW_HEIGHT and SkyClouds._ocean_vp.size.y <= SkyClouds.PREVIEW_HEIGHT, "wallpaper: previews use small render targets")
+	var clear_switch := st._toggles["clear_sky"][0] as ToggleSwitch
+	clear_switch.button_pressed = true
+	check(Settings.get_value("clear_sky") and SkyClouds._clouds.all(func(c: ColorRect) -> bool: return not c.visible), "wallpaper: Clear sky hides clouds on both live cards")
+	check(SkyClouds._grass.material_override.get_shader_parameter("hz_clear") and SkyClouds._lake.material_override.get_shader_parameter("hz_clear"), "wallpaper: Clear sky removes island and lake shadows")
 	for card: WallpaperCard in grid.get_children():
 		if card.style_id == "ocean":
 			card.pressed.emit()
@@ -837,6 +844,9 @@ func _ui_tests() -> void:
 	check(SkyClouds._show_ocean and not SkyClouds._show_island, "wallpaper: leaving Personalise stops island previews")
 	Settings.set_value("wallpaper", "horizon")
 	check(SkyClouds._show_island and not SkyClouds._show_ocean, "wallpaper: switching back to Horizon restores the island")
+	check(SkyClouds._clear_sky and SkyClouds._clouds.all(func(c: ColorRect) -> bool: return not c.visible), "wallpaper: switching from Ocean to Horizon keeps a clear sky")
+	clear_switch.button_pressed = false
+	check(SkyClouds._clouds.size() == 3 and SkyClouds._clouds.all(func(c: ColorRect) -> bool: return c.visible), "wallpaper: restoring clouds reuses the layers")
 	Settings.set_value("wallpaper", previous_wall)
 	st.open_page("personalise")
 	var favs := main.desktop.get("_favs") as ReorderGrid

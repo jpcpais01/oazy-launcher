@@ -178,13 +178,24 @@ void fragment() {
 	float facet = smoothstep(0.03, 0.13, slope.y + fine.y * 0.9 + fine.x * 0.5);
 	facet = mix(facet, 0.22, smoothstep(0.03, 0.2, foot));
 	float low = hz_mood.y + 0.9 * hz_mood.z;
-	col += hz_sun * hz_orb * across * facet * low * 1.3 * open * (1.0 - hidden);
+	// The rendered sky already accounts for clouds crossing the sun or moon.
+	float visibility = 1.0;
+	if (!hz_clear && low > 0.0) {
+		float disc = textureLod(sky_tex, hz_sun_uv, 0.0).b;
+		visibility = mix(0.15, 1.0, smoothstep(0.67, 0.93, disc));
+	}
+	col += hz_sun * hz_orb * visibility * across * facet * low * 1.3 * open * (1.0 - hidden);
 	float spark = smoothstep(0.15, 0.30, slope.y + fine.y * 1.2 + fine.x) * exp(-hz_sq(side / 0.6));
 	col += hz_sun * spark * 0.8 * hz_mood.x * shade * open;
 
-	// Far out, water and air become one.
-	col = mix(col, hz_low, (1.0 - exp(-d * 0.0009)) * 0.85);
+	col = hz_tone(col);
+	// Match the actual sky colour, including the sunward glow at the horizon.
+	if (d > 100.0) {
+		vec2 horizon_uv = vec2(SCREEN_UV.x, HZ_EYE);
+		vec3 haze = hz_linear(textureLod(sky_tex, horizon_uv, 0.0).rgb);
+		col = mix(col, haze, 1.0 - exp(-(d - 100.0) * 0.0015));
+	}
 	// The very edge is a wet sheen over sand, not a cut.
 	ALPHA = smoothstep(0.0, 0.05, depth + 0.012);
-	ALBEDO = hz_srgb(hz_tone(col));
+	ALBEDO = hz_srgb(col);
 }
