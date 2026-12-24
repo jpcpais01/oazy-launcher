@@ -5,6 +5,10 @@ render_mode blend_disabled;
 
 #include "res://shaders/horizon.gdshaderinc"
 
+uniform sampler2D cirrus : filter_linear_mipmap, repeat_enable;
+uniform float span = 3.2;
+uniform float phase = 0.5;
+
 float hash(vec2 p) {
 	vec3 q = fract(vec3(p.xyx) * 0.1031);
 	q += dot(q, q.yzx + 33.33);
@@ -44,6 +48,12 @@ void fragment() {
 		float sd = length((uv - hz_sun_uv) * vec2(hz_aspect, 1.0));
 		col += hz_sun * (smoothstep(0.021, 0.016, sd) * 1.5 + exp(-sd * 34.0) * 0.6) * gold * hz_orb;
 	}
+	// Ice crystals stay sunlit high above the lower clouds. Dissolve
+	// them into the haze before their texture reaches the horizon.
+	float v = clamp(uv.y / HZ_EYE, 2.0 * fwidth(uv.y), 1.0);
+	float ice = texture(cirrus, vec2((uv.x - 0.5) * min(hz_aspect / span, 1.0) + phase, v)).r;
+	vec3 veil = hz_sun * (0.65 - 0.23 * night) + hz_amb * 0.55;
+	col = mix(col, veil, ice * smoothstep(0.10, 0.54, e) * (0.235 - 0.11 * night));
 	col = hz_srgb(hz_tone(col));
 	// A hair of dither: long gradients never band.
 	col += (hash(floor(FRAGCOORD.xy)) - 0.5) / 255.0;

@@ -2,13 +2,10 @@ extends Node
 ## Horizon and Ocean, drawn offscreen so the wallpaper itself, and
 ## every glass panel that mirrors it, only read one finished picture.
 ##
-## First the sky: clear air, stars, and three bands of drifting clouds. They
-## were grown and lit offline (tools/horizon), each keeping noon sun, low
-## sun and sky light apart, so they're tinted live for any hour yet cost one
-## texture read. Then a small 3D scene in front of it: a round green island
-## with a meadow of real grass blades bending in the wind, and the lake
-## around it, whose waves mirror both. The island's reflection is its own
-## small picture, taken by a second camera from under the water.
+## Cirrus and three depths of cumulus drift across a shared sky. Each
+## cumulus light map stores noon sunlight, low sunlight and ambient light
+## separately so the shader can change the lighting throughout the day.
+## A second camera beneath the water draws the island's reflection.
 ##
 ## Both cameras use the same sky and wave grid, with separate layers for
 ## each water material. Only build and draw the views currently requested.
@@ -48,11 +45,11 @@ const ISLAND := AABB(Vector3(-200, -20, -110), Vector3(400, 60, 90))
 
 ## The clouds: bands of sky, farthest first. How far away each is (km), how
 ## high over the horizon its picture starts and ends (view slopes, printed by
-## tools/horizon/pack.py), and where along it the view starts.
+## tools/horizon/pack.py). Centre all panoramas on the opening view.
 const CLOUDS := [
-	[22.6, 0.0291, 0.0988, 0.02],
-	[9.9, 0.0702, 0.2150, 0.32],
-	[4.8, 0.1584, 0.4015, 0.12],
+	[26.6, 0.0075, 0.0747],
+	[9.8, 0.0610, 0.2822],
+	[4.74, 0.1470, 0.5950],
 ]
 ## A band's width in screen heights, and the breeze in km a second (brisk,
 ## so the sky is seen to move).
@@ -157,7 +154,7 @@ func _process(delta: float) -> void:
 		_light()
 	for m in _mats:
 		m.set_shader_parameter("hz_t", _clock)
-	_place_clouds()
+	_drift_clouds()
 	_sky_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var update_preview := _preview_time >= 1.0 / PREVIEW_HZ - 0.002
 	if update_preview:
@@ -187,7 +184,10 @@ func _build() -> void:
 	_sky_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_sky_vp)
 	_air = ColorRect.new()
-	_air.material = _material("horizon_sky")
+	var sky := _material("horizon_sky")
+	sky.set_shader_parameter("cirrus", load(DIR + "cirrus.png"))
+	sky.set_shader_parameter("span", SPAN)
+	_air.material = sky
 	_sky_vp.add_child(_air)
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
@@ -354,6 +354,11 @@ func _resize() -> void:
 	var aspect := s.x / s.y
 	_sky_vp.size = Vector2i(_size)
 	_air.size = _size
+	for i in CLOUDS.size():
+		var c: Array = CLOUDS[i]
+		var top := EYE - float(c[2]) / K
+		_clouds[i].position = Vector2(0.0, top * _size.y)
+		_clouds[i].size = Vector2(_size.x, (float(c[2]) - float(c[1])) / K * _size.y)
 	(_back.mesh as QuadMesh).size = Vector2(aspect, 1.0) * K * 11000.0 * 2.0
 	if _show_ocean:
 		_ocean_vp.size = Vector2i(s if _desktop == OCEAN else preview)
@@ -381,15 +386,14 @@ func _set_blades(grass: MultiMeshInstance3D, count: int) -> void:
 	grass.material_override.set_shader_parameter("blades", float(count))
 
 
-func _place_clouds() -> void:
+func _drift_clouds() -> void:
+	# A faster wind aloft, seen at a shallower angle than the nearest clouds.
+	_air.material.set_shader_parameter("phase", fposmod(0.5 - _drift * 0.00029, 1.0))
 	for i in CLOUDS.size():
 		var c: Array = CLOUDS[i]
-		var top := EYE - float(c[2]) / K
-		_clouds[i].position = Vector2(0.0, top * _size.y)
-		_clouds[i].size = Vector2(_size.x, (float(c[2]) - float(c[1])) / K * _size.y)
 		# Nearer bands pass faster.
 		var moved := _drift * BREEZE / (float(c[0]) * K * SPAN)
-		_clouds[i].material.set_shader_parameter("phase", fposmod(float(c[3]) - moved, 1.0))
+		_clouds[i].material.set_shader_parameter("phase", fposmod(0.5 - moved, 1.0))
 
 
 ## The light for this hour. "auto" crosses from one light to the next in the

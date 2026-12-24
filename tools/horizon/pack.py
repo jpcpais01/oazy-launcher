@@ -1,6 +1,7 @@
 """Packs the Horizon bakes into the textures the wallpaper reads.
 
   python3 pack.py clouds <out dir> <raw>...   bands of cloud, farthest first (field.cpp)
+  python3 pack.py cirrus <out dir>            wind-swept ice clouds
   python3 pack.py noise <out dir>             the shared tiling noise
 """
 import sys
@@ -55,14 +56,13 @@ def clouds(out, raws):
         print(i, f"{high - bot * step:.4f}, {high - top * step:.4f}", a.shape)
 
 
-def fbm(n, fx, fy, octaves, gain, rng):
+def gradient_field(x, y, fx, fy, octaves, gain, rng):
     """Tiling gradient noise."""
-    y, x = np.mgrid[0:n, 0:n] / n
-    s, amp = np.zeros((n, n)), 1.0
+    s, amp = np.zeros(x.shape), 1.0
     for _ in range(octaves):
         g = rng.uniform(0, 2 * np.pi, (fy, fx))
         px, py = x * fx, y * fy
-        ix, iy = px.astype(int), py.astype(int)
+        ix, iy = np.floor(px).astype(int), np.floor(py).astype(int)
         u, v = px - ix, py - iy
 
         def dot(a, b):
@@ -71,8 +71,36 @@ def fbm(n, fx, fy, octaves, gain, rng):
         su, sv = (t * t * t * (t * (t * 6 - 15) + 10) for t in (u, v))
         s += amp * ((dot(0, 0) * (1 - su) + dot(1, 0) * su) * (1 - sv) + (dot(0, 1) * (1 - su) + dot(1, 1) * su) * sv)
         fx, fy, amp = fx * 2, fy * 2, amp * gain
-    s -= s.mean()
-    return np.clip(0.5 + s / (s.std() * 5), 0, 1)
+    return (s - s.mean()) / s.std()
+
+
+def cirrus(out):
+    """High ice clouds. Broad wind bends the fall streaks, with finer
+    turbulence breaking up the ends. Keep all fields periodic across x.
+    """
+    rng = np.random.default_rng(763)
+    y, x = np.mgrid[0:672, 0:3072]
+    x, y = (x + .5) / 3072, (y + .5) / 672
+
+    def field(v, fx, fy, octaves=4, gain=.5):
+        return gradient_field(x, v, fx, fy, octaves, gain, rng)
+
+    wind = field(y, 3, 1, 4, .31)
+    v = y + .036 * wind + .19 * np.sin(2 * np.pi * x - 1.8)
+    v += .008 * field(v, 13, 4) + .003 * field(y, 62, 16, 3)
+    # Patches of moisture with streaks that fray into the drier air.
+    moisture = .78 * field(v, 8, 4) + .31 * field(y, 17, 7, 5, .61)
+    fibers = .34 * field(v, 15, 27, 5, .65) + .16 * field(v, 31, 82, 3, .68)
+    fringe = .32 * field(y, 39, 10, 5, .66)
+    cover = np.clip(.25 + .35 * moisture + .27 * fringe, 0, 1)
+    ice = cover * np.clip(.33 + .15 * moisture + .51 * fibers + .34 * fringe, 0, 1)
+    Image.fromarray((ice * 255 + .5).astype(np.uint8)).save(f"{out}/cirrus.png")
+
+
+def fbm(n, fx, fy, octaves, gain, rng):
+    y, x = np.mgrid[0:n, 0:n] / n
+    s = gradient_field(x, y, fx, fy, octaves, gain, rng)
+    return np.clip(0.5 + s / 5, 0, 1)
 
 
 def noise(out):
@@ -87,5 +115,9 @@ if __name__ == "__main__":
     kind, out = sys.argv[1], sys.argv[2]
     if kind == "clouds":
         clouds(out, sys.argv[3:])
-    else:
+    elif kind == "cirrus":
+        cirrus(out)
+    elif kind == "noise":
         noise(out)
+    else:
+        raise SystemExit(f"Unknown bake: {kind}")

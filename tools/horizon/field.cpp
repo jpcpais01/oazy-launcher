@@ -1,24 +1,15 @@
-// Grows and lights one band of Horizon's sky: a whole field of fair-weather
-// cumulus, not single clouds, so shapes, gaps and torn wisps fall the way
-// they do in a real sky.
+// Horizon and Ocean share a continuous sky. Grow three depth ranges
+// offline so an animated desktop only has to composite the light maps.
+// The camera scans a periodic volume horizontally. Its vertical rays
+// converge on the observer, with lower clouds receding to the horizon.
 //
-// Each cloud is a heap of swells on swells (the way cumulus grows) in a slab
-// of air (kilometres), roughened by layered billows and torn into wisps. The
-// slab is seen from the ground through a strip camera, so the band repeats
-// sideways and can drift for ever. Light is gathered without randomness:
-// optical depth to each sun and to the open sky is swept through the slab,
-// then several orders of scattering are summed along each ray. No grain, so
-// nothing to blur away.
-//
-// The three bands Horizon uses (a minute or two each, 9 GB of memory):
-//   ./field 63 29 66 300 1100 far.raw
-//   ./field 53 13 29 70 1100 middle.raw
-//   ./field 43 6.5 13 20 1100 near.raw
-// Lengths are in units of about half a kilometre, so the puffs stay small.
-//
+// From tools/horizon (about 9 GB peak, run the bakes sequentially):
 //   g++ -O3 -march=native -fopenmp field.cpp -o field
-//   ./field <seed> <near km> <far km> <clouds> <px per screen height> <out.raw>
-// Out: width, height (int32), then noon, low sun, sky light, coverage floats.
+//   for i in 0 1 2; do ./field $i 1280 /tmp/sky$i.raw; done
+//   python3 pack.py clouds ../../assets/horizon /tmp/sky{0,1,2}.raw
+//   python3 pack.py cirrus ../../assets/horizon
+// Output: width, height, bottom and top slopes, then noon, low sun,
+// skylight and coverage. pack.py prints the cropped slopes for SkyClouds.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -58,60 +49,125 @@ static float cell(float x, float y, float z, int per) {
 }
 
 int main(int argc, char** argv) {
-	SEED = atoi(argv[1]);
-	const float z0 = atof(argv[2]), z1 = atof(argv[3]); const int count = atoi(argv[4]), PX = atoi(argv[5]);
-	const float K = .85f, SPAN = 3.2f;           // screen height at distance 1; band width in screens
-	const float zr = sqrtf(z0 * z1);              // the distance its scale is true at
-	const float base = 1.9f, thick = 1.55f;
-	const float vox = zr * K / PX;                // one pixel, in km
+	if (argc != 4) return 1;
+	const int band = atoi(argv[1]), PX = atoi(argv[2]);
+	if (band < 0 || band > 2 || PX < 160 || PX > 1280) return 1;
+	const float K = .85f, SPAN = 3.2f;
+	struct Range { int seed; float nearZ, farZ, floor, ceiling, step; };
+	const Range layers[] = {
+		{208, 27, 105, .70f, 6.4f, .22f},
+		{379, 12, 32, 1.0f, 6.4f, .067f},
+		{731, 6.2f, 14.5f, 1.36f, 6.4f, .048f}
+	};
+	const Range layer = layers[band];
+	SEED = layer.seed;
+	const float z0 = layer.nearZ, z1 = layer.farZ;
+	const float zr = sqrtf(z0 * z1);
+	const float base = layer.floor, thick = layer.ceiling - base;
+	const float vox = zr * K / PX;
 	const int W = int(SPAN * PX) / 8 * 8, NY = int(thick / vox) + 1;
 	const float period = W * vox;
-	const float vz = max(vox * 2, (z1 - z0) / 420); const int NZ = int((z1 - z0) / vz) + 1;
-	fprintf(stderr, "%d x %d x %d, period %.1f km\n", W, NY, NZ, period);
+	const float vz = max(vox * 2, layer.step);
+	const int NZ = int((z1 - z0) / vz) + 1;
+	fprintf(stderr, "%d x %d x %d, period %.1f\n", W, NY, NZ, period);
 	// Noise frequencies snapped so each repeats across the band.
 	auto P = [&](float f) { return max(int(period * f + .5f), 1); };
-	const int p2 = P(1.5f), p3 = P(4.2f), p4 = P(9.5f), p5 = P(21), p6 = P(46);
-	const float f2 = p2 / period, f3 = p3 / period, f4 = p4 / period, f5 = p5 / period, f6 = p6 / period;
+	const int p1 = P(.56f), p2 = P(1.5f), p3 = P(4.2f), p4 = P(9.5f), p5 = P(21), p6 = P(46);
+	const float f1 = p1 / period, f2 = p2 / period, f3 = p3 / period, f4 = p4 / period, f5 = p5 / period, f6 = p6 / period;
 	const bool fine = f6 * vox < .4f, mid = f5 * vox < .4f;
-	// The clouds: scattered evenly but not regularly, big ones and small.
+	// A weather front contains multiple updrafts sharing a condensation
+	// level. Their sizes, depths, tilt, degree of decay and relative ages
+	// determine where they merge into banks and where gaps open up.
 	struct S { float x, y, z, r, soft, base; };
 	vector<S> all;
 	mt19937 rng(SEED * 7919 + 13);
 	auto U = [&](float a, float b) { return a + (b - a) * float(rng() >> 8) / 16777216.f; };
-	for (int n = 0; n < count; n++) {
-		bool shred = n % 5 >= 3;                  // torn scraps between the big ones
-		float size = shred ? U(.25f, .6f) : n % 5 == 0 ? U(1.7f, 2.1f) : U(.8f, 1.35f);
-		float cx = (n * .618034f - floorf(n * .618034f) + U(-.03f, .03f)) * period;
-		float cz = z0 + (z1 - z0) * U(.16f, .84f), lean = U(-.25f, .25f), soft = shred ? U(.35f, .8f) : U(0, .3f), lift = U(0, .2f);
+	auto front = [&](float centre, float width, float z, float bottom, float height, float decay, float shear) {
+		const float x0 = (centre + .5f) * period;
+		const float radius = width * period * .5f;
+		float tilt = U(-.32f, .32f), slope = U(-.06f, .06f);
 		vector<S> level;
-		int n0 = shred ? 7 : 22; float hx[4], hw[4], hh[4];
-		for (int k = 0; k < 4; k++) { hx[k] = U(-.75f, .75f); hw[k] = U(.10f, .24f); hh[k] = k == 0 ? 1.f : U(.35f, .85f); }
-		hx[0] *= .5f;
-		for (int i = 0; i < n0; i++) {
-			float u = (i + U(.1f, .9f)) / n0 * 2 - 1, env = .22f * (1 - u * u);
-			for (int k = 0; k < 4; k++) env = max(env, hh[k] * expf(-(u - hx[k]) * (u - hx[k]) / (2 * hw[k] * hw[k])));
-			env *= 1 - .5f * u * u * u * u;
-			float r = size * (.07f + .16f * env) * U(.75f, 1.2f);
-			S c = {cx + u * size * 1.0f, lift + r * U(.3f, .8f), cz + (u * lean + U(-.24f, .24f)) * size, r, soft, lift};
-			level.push_back(c);
-			int st = shred ? 0 : int(env * 3.1f + U(-.5f, .5f));
-			for (int k = 0; k < st; k++) {
-				float r2 = r * U(.68f, 1.f);
-				c = {c.x + size * U(-.06f, .09f), c.y + r * U(.55f, .85f), c.z + size * U(-.09f, .09f), r2, soft, lift}; r = r2; level.push_back(c);
+		int towers = max(3, int(4 + 8 * radius / height));
+		float peak = U(-.6f, .6f);
+		for (int i = 0; i < towers; ++i) {
+			float u = i ? U(-1, 1) : peak;
+			float e = (1 - .63f * u*u) * U(.27f, .92f);
+			if (!i) e = 1;
+			float alt = bottom - base + slope * u * radius + U(-.08f, .1f);
+			float depth = z + u * radius * tilt + U(-.32f, .32f)*height;
+			float x = x0 + u*radius;
+			float h = height * e;
+			float max_radius = radius * U(.14f, .38f);
+			float r = min(h * U(.29f, .58f), max_radius);
+			float soft = clamp(decay + U(-.1f, .2f) + (1-e)*.18f, 0.f, 1.f);
+			float y = r * .26f;
+			for (int j = 0; j < 12; ++j) {
+				float rr = r * U(.78f, 1.14f);
+				level.push_back({x + y * shear, alt + y, depth, rr, soft, alt});
+				if (y + rr >= h) break;
+				y += .77f * rr;
+				x += U(-.45f, .45f)*rr;
+				depth += U(-.49f, .49f)*rr;
+				r *= U(.86f, 1.06f);
 			}
 		}
-		all.insert(all.end(), level.begin(), level.end());
-		for (int lv = 0; lv < 2; lv++) {
+		// Rising bubbles cascade down in scale. Older ones diffuse and
+		// fray, while young, low-decay towers keep their illuminated rims.
+		for (int lv = 0; lv <= 2; lv++) {
+			all.insert(all.end(), level.begin(), level.end());
+			if (lv == 2) break;
 			vector<S> next;
-			for (auto& q : level) for (int k = 0; k < (lv ? 9 : 15); k++) {
-				float cy = U(-.2f, 1), a = U(0, 6.2832f), sy = sqrtf(1 - cy * cy), r = q.r * U(.24f, .52f);
-				if (r < .012f) continue;
-				next.push_back({q.x + cosf(a) * sy * q.r * .9f, q.y + cy * q.r * .9f, q.z + sinf(a) * sy * q.r * .9f, r, soft, q.base});
+			for (auto& q : level) for (int k = 0; k < (lv ? 6 : 10); k++) {
+				float cy = U(-.36f, 1), a = U(0, 6.2832f), sy = sqrtf(1-cy*cy);
+				float r = q.r * U(.19f, .56f);
+				if (r < .019f) continue;
+				float d = q.r * U(.71f, 1.01f);
+				next.push_back({q.x + cosf(a)*sy*d, q.y + cy*d, q.z + sinf(a)*sy*d, r, q.soft, q.base});
 			}
-			all.insert(all.end(), next.begin(), next.end()); level = next;
+			level.swap(next);
+		}
+	};
+	// Horizontal positions and widths are fractions of a full panorama.
+	// Keep the centres of growth independent across the three depths.
+	if (band == 2) {
+		front(-.259f, .225f, 9.1f, 2.1f, 3.26f, .04f, .27f);
+		front(-.131f, .093f, 10.6f, 2.16f, .74f, .60f, .54f);
+		front( .041f, .082f, 8.7f, 3.41f, .43f, .86f, .87f);
+		front( .296f, .155f, 8.2f, 3.66f, 1.58f, .52f, -.33f);
+		front( .426f, .141f, 11.8f, 1.88f, 1.63f, .19f, -.31f);
+		front(-.473f, .073f, 11.1f, 2.37f, .54f, .67f, .28f);
+	} else if (band == 1) {
+		front(-.415f, .178f, 16.9f, 2.58f, 1.33f, .58f, .40f);
+		front(-.218f, .202f, 24.6f, 1.89f, 1.55f, .34f, .33f);
+		front(-.085f, .059f, 18.3f, 2.07f, .76f, .58f, .62f);
+		front( .072f, .182f, 25.9f, 2.22f, 1.04f, .59f, .16f);
+		front( .175f, .220f, 15.9f, 1.89f, 2.18f, .18f, -.41f);
+		front( .257f, .097f, 21.1f, 2.36f, 1.35f, .48f, .25f);
+		front( .392f, .088f, 18.5f, 2.43f, 1.22f, .28f, .37f);
+		front( .498f, .145f, 24.8f, 1.74f, 2.76f, .22f, .24f);
+		// A shallow deck of older cells underneath the active updrafts.
+		front( .187f, .242f, 18.1f, 1.99f, .78f, .48f, .67f);
+		front( .114f, .112f, 16.3f, 1.84f, .58f, .65f, .55f);
+	} else {
+		for (int i = 0; i < 36; ++i) {
+			float x = U(-.5f, .5f), z = U(34, 94);
+			float h = U(.45f, 1.20f) + (i % 9 == 0 ? .91f : 0.f);
+			// Draw separately so the sequence is independent of argument evaluation order.
+			float shear = U(-.45f, .58f), decay = U(.17f, .68f);
+			float bottom = U(1.05f, 2.15f), width = U(.028f, .105f);
+			front(x, width, z, bottom, h, decay, shear);
 		}
 	}
-	for (size_t i = 0, n = all.size(); i < n; i++) { S q = all[i]; q.x -= floorf(q.x / period) * period; all[i] = q; for (float o : {-period, period}) if (q.x + o > -.8f && q.x + o < period + .8f) { S c = q; c.x += o; all.push_back(c); } }
+	for (size_t i = 0, n = all.size(); i < n; ++i) {
+		S q = all[i];
+		q.x -= floorf(q.x / period) * period;
+		all[i] = q;
+		for (float offset : {-period, period}) {
+			S copy = q;
+			copy.x += offset;
+			if (copy.x + q.r > -.4f && copy.x - q.r < period + .4f) all.push_back(copy);
+		}
+	}
 	vector<uint8_t> den(size_t(W) * NY * NZ, 0);
 	auto id = [&](int x, int y, int z) { return (size_t(z) * NY + y) * W + x; };
 	// Block by block, so each voxel only asks the swells near it.
@@ -120,43 +176,47 @@ int main(int argc, char** argv) {
 	for (int bz = 0; bz < NZ; bz += BZ) for (int bx = 0; bx < W; bx += B) {
 		vector<S> col;
 		float mx = (bx + B * .5f) * vox, mz = z0 + (bz + BZ * .5f) * vz, hd = hypotf(B * vox, BZ * vz) * .5f;
-		for (auto& q : all) { float dx = q.x - mx, dz = q.z - mz, l = q.r + .16f + hd; if (dx * dx + dz * dz < l * l) col.push_back(q); }
+		for (auto& q : all) { float dx = q.x - mx, dz = q.z - mz, l = q.r + .35f + hd; if (dx * dx + dz * dz < l * l) col.push_back(q); }
 		if (col.empty()) continue;
 		for (int by = 0; by < NY; by += B) {
 			float my = (by + B * .5f) * vox, rad = hypotf(hd, B * vox * .5f), top = -9;
 			for (auto& q : col) top = max(top, q.r - sqrtf((q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) + (q.z - mz) * (q.z - mz)));
-			if (top + rad < -.15f) continue;
+			if (top + rad < -.35f) continue;
 			vector<S> row;
-			for (auto& q : col) if (q.r - sqrtf((q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) + (q.z - mz) * (q.z - mz)) > max(top - 2 * rad - .13f, -.15f - rad)) row.push_back(q);
+			for (auto& q : col) if (q.r - sqrtf((q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) + (q.z - mz) * (q.z - mz)) > max(top - 2 * rad - .28f, -.35f - rad)) row.push_back(q);
 			for (int k = bz; k < min(bz + BZ, NZ); k++) for (int j = by; j < min(by + B, NY); j++) for (int i = bx; i < min(bx + B, W); i++) {
 				float x = (i + .5f) * vox, y = (j + .5f) * vox, z = z0 + (k + .5f) * vz;
 				float n1 = grad(x * f2, y * f2, z * f2, p2), n2 = grad(x * f2, y * f2 + 9, z * f2 + 4, p2);
-				float wx = x + .07f * n1, wy = y + .05f * n2, wz = z + .07f * n2;
-				float f = -.14f, soft = .3f, under = 0;
+				float roll = grad(x*f1, y*f1, z*f1, p1), curl = grad(x*f1, y*f1+4, z*f1+1, p1);
+				float wx = x + .22f * roll + .115f * n1;
+				float wy = y + .19f * curl + .084f * n2;
+				float wz = z + .11f * roll + .14f * n2;
+				float f = -.23f, soft = .3f, under = 0;
 				for (auto& q : row) { float dx = wx - q.x, dy = wy - q.y, dz = wz - q.z, dd = dx * dx + dy * dy + dz * dz, l = q.r - f; if (l > 0 && dd < l * l) { f = q.r - sqrtf(dd); soft = q.soft; under = q.base; } }
-				float up = ss(.02f, .42f, y - under) * (1 - soft);
+				if (f < -.2f) continue;
+				float up = ss(.02f, .52f, y - under) * (1 - soft);
 				float n3 = grad(x * f3, y * f3 * 1.7f, z * f3, p3), n4 = grad(x * f4, y * f4 * 1.5f, z * f4, p4);
-				if (f < .14f) {
+				if (f < .24f) {
 					float e = (cell(wx * f3, wy * f3, wz * f3, p3) - .6f) * .075f + (cell(wx * f4, wy * f4, wz * f4, p4) - .6f) * .045f;
 					float w = n3 * .10f + n4 * .075f;
 					if (mid) { e += (cell(wx * f5, wy * f5, wz * f5, p5) - .6f) * .024f; w += grad(x * f5, y * f5 * 1.3f, z * f5, p5) * .05f; }
 					if (fine) { e += (cell(wx * f6, wy * f6, wz * f6, p6) - .6f) * .012f; w += grad(x * f6, y * f6 * 1.2f, z * f6, p6) * .028f; }
 					// Crisp billowing crowns above, torn and misty below.
-					f += e * (.35f + .65f * up) + w * (1.15f - .85f * up);
+					f += e * (.34f + 1.18f * up) + w * (1.31f - .79f * up) + n1*.071f;
 				}
 				// Flat underneath, though never ruled with a line.
-				f = min(f, (y - under - .035f + n1 * .09f + n3 * .05f + n4 * .02f) * .7f);
+				f = min(f, (y - under - .035f + curl * .15f + n1 * .15f + n3 * .085f + n4 * .04f) * .7f);
 				if (f <= 0) continue;
-				float t = f / (.05f + .16f * (1 - up));
-				float a = .07f * ss(0, .25f, t) + .93f * ss(.05f, 1.f, t) * (1 - .55f * soft);
+				float t = f / (.068f + .175f * (1 - up) + soft * .18f);
+				float a = .07f * ss(0, .25f, t) + .93f * ss(.05f, 1.f, t) * (1 - .78f * soft);
 				den[id(i, j, k)] = uint8_t(min(a, 1.f) * 255 + .5f);
 			}
 		}
 	}
 	fprintf(stderr, "grown\n");
 	// Optical depth toward each sun and straight up, slice below slice.
-	const float SIG = 34;                        // per km at full density
-	const float sun[2][3] = {{.40f, .80f, -.45f}, {.93f, .22f, .30f}};
+	const float SIG = 23;                        // per km at full density
+	const float sun[2][3] = {{.64f, .70f, -.28f}, {.93f, .22f, .30f}};
 	vector<float> tau[3];
 	for (int L = 0; L < 3; L++) {
 		auto& T = tau[L]; T.assign(den.size(), 0);
@@ -199,7 +259,8 @@ int main(int argc, char** argv) {
 			float tr = 1, acc[3] = {0, 0, 0}; const float dz = vz * .5f;
 			for (float z = max(z0, base / e); z < z1; z += dz) {
 				float y = (e * z - base) / vox - .5f, q = (z - z0) / vz - .5f;
-				if (y < 0) continue; if (y >= NY - 2) break;
+				if (y < 0) continue;
+				if (y >= NY - 2) break;
 				int Y = y, Z = max(int(q), 0); if (Z >= NZ - 1) break; float fy = y - Y, fz = min(max(q - Z, 0.f), 1.f);
 				size_t a = id(x, Y, Z), b = a + W, c = a + size_t(NY) * W, d = c + W;
 				float wa = (1 - fy) * (1 - fz), wb = fy * (1 - fz), wc = (1 - fy) * fz, wd = fy * fz;
@@ -211,8 +272,8 @@ int main(int argc, char** argv) {
 				auto ms = [](float t, float f1) { return f1 * expf(-t) + .44f * expf(-t * .30f) + .30f * expf(-t * .085f) + .14f * expf(-t * .02f); };
 				float edge = 1 - expf(-(n * 9 + t[0] * 1.2f)); // powder: thin outer shreds scatter less toward us
 				float s0 = ms(t[0], .75f) * (.62f + .38f * edge), s1 = ms(t[1], 1.0f);
-				float hh = min(y * vox / .9f, 1.f);
-				float am = .40f + .42f * expf(-t[2] * .16f) + .22f * hh;
+				float hh = min(y * vox / 2.4f, 1.f);
+				float am = .33f + .43f * expf(-t[2] * .16f) + .18f * hh;
 				acc[0] += tr * al * s0; acc[1] += tr * al * s1; acc[2] += tr * al * am;
 				tr *= 1 - al; if (tr < .004f) break;
 			}
@@ -221,5 +282,5 @@ int main(int argc, char** argv) {
 			o[3] = cv;
 		}
 	}
-	FILE* f = fopen(argv[6], "wb"); int hd[2] = {W, H}; fwrite(hd, 4, 2, f); fwrite(&e0, 4, 1, f); fwrite(&e1, 4, 1, f); fwrite(out.data(), 4, out.size(), f); fclose(f);
+	FILE* f = fopen(argv[3], "wb"); if (!f) return 1; int hd[2] = {W, H}; fwrite(hd, 4, 2, f); fwrite(&e0, 4, 1, f); fwrite(&e1, 4, 1, f); fwrite(out.data(), 4, out.size(), f); fclose(f);
 }

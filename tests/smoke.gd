@@ -758,6 +758,19 @@ func _ui_tests() -> void:
 	Settings.set_value("wallpaper", "ocean")
 	check(SkyClouds._show_ocean and not SkyClouds._show_island and SkyClouds._mirror_vp == null, "wallpaper: Ocean alone skips the island and mirror")
 	check(main.wallpaper.mat.get_shader_parameter("wall_style") == SkyClouds.OCEAN and SkyClouds._ocean.material_override.get_shader_parameter("ocean") == true, "wallpaper: Ocean selects open water")
+	check(SkyClouds._air.material.get_shader_parameter("cirrus") is Texture2D, "wallpaper: high cloud texture is packaged")
+	var saved_drift := SkyClouds._drift
+	SkyClouds._drift = 7200.0
+	SkyClouds._drift_clouds()
+	var phases := [SkyClouds._air.material.get_shader_parameter("phase")]
+	for layer in SkyClouds._clouds:
+		var light_map := layer.material.get_shader_parameter("band") as Texture2D
+		var phase := float(layer.material.get_shader_parameter("phase"))
+		check(light_map != null and light_map.get_width() == 4096, "wallpaper: full cloud panorama is packaged")
+		check(phase >= 0.0 and phase < 1.0 and not phases.has(phase), "wallpaper: cloud layers drift independently and wrap")
+		phases.append(phase)
+	SkyClouds._drift = saved_drift
+	SkyClouds._drift_clouds()
 	Settings.set_value("wallpaper", previous_wall)
 
 	# Oazy's own windows.
